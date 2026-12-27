@@ -81,6 +81,27 @@ Kimi Code's `~/.kimi-code/mcp.json`). Keep the console private: anyone who can
 read the token can search Xianyu and message sellers as you. Press Ctrl+C to
 stop the server.
 
+### Windows Terminal tab hand-off
+
+On Windows, `xianyu-mcp.exe` checks **once at startup** whether a Windows
+Terminal window was already running *before* this process started:
+
+- Already inside a Windows Terminal tab (`WT_SESSION` is set), or started with
+  the internal `--inside-wt-tab` marker: runs directly in that tab, never
+  spawning another tab.
+- Not inside WT, but an existing `WindowsTerminal.exe` process predates this
+  process's start time: runs `wt -w last new-tab --title xianyu-mcp --inheritEnvironment ...`
+  to place a tab running the same exe in the most recently used WT window and
+  exits the original console. Environment overrides are inherited through WT's
+  commandline environment hand-off.
+- No Windows Terminal existed when this process started (even if WT is opened
+  later or spawned during startup): simply runs in the current console and
+  never moves itself afterwards.
+
+Set `XIANYU_MCP_NO_WT_TAB=1` to disable this hand-off. Double-clicking the exe
+when Windows Terminal is your Windows default terminal already opens it in a
+WT tab, in which case `WT_SESSION` keeps it running directly there.
+
 ## config.yaml
 
 Everything the server needs lives in `config.yaml` next to the executable

@@ -156,6 +156,7 @@ async fn exe_creates_config_and_exits_without_ego_token() {
         std::time::Duration::from_secs(15),
         Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
             .env("XIANYU_MCP_CONFIG", &cfg_path)
+            .env("XIANYU_MCP_NO_WT_TAB", "1")
             .env_remove("EGO_MCP_TOKEN")
             .env_remove("XIANYU_MCP_TOKEN")
             .output(),
@@ -180,6 +181,7 @@ async fn exe_creates_config_and_exits_without_ego_token() {
     // Second run reuses the token and still fails on ego_mcp_token.
     let second = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
         .env("XIANYU_MCP_CONFIG", &cfg_path)
+        .env("XIANYU_MCP_NO_WT_TAB", "1")
         .env_remove("EGO_MCP_TOKEN")
         .output()
         .await
@@ -208,6 +210,7 @@ async fn compiled_exe_serves_health_and_mcp_end_to_end_against_mock_ego() {
     let err_file = log_file.try_clone().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
         .env("XIANYU_MCP_CONFIG", &cfg_path)
+        .env("XIANYU_MCP_NO_WT_TAB", "1")
         .env("EGO_MCP_URL", format!("http://127.0.0.1:{ego_port}/mcp"))
         .env("EGO_MCP_TOKEN", EGO_TOKEN)
         .env("XIANYU_MCP_LISTEN", format!("127.0.0.1:{server_port}"))
@@ -313,4 +316,28 @@ async fn compiled_exe_serves_health_and_mcp_end_to_end_against_mock_ego() {
     let _ = child.kill().await;
     let _ = child.wait().await;
     ego_server.abort();
+}
+
+#[tokio::test]
+async fn inside_wt_marker_never_rehosts_even_without_wt_session_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.yaml");
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+            .arg("--inside-wt-tab")
+            .env("XIANYU_MCP_CONFIG", &cfg_path)
+            .env_remove("XIANYU_MCP_NO_WT_TAB")
+            .env_remove("WT_SESSION")
+            .env_remove("EGO_MCP_TOKEN")
+            .env_remove("XIANYU_MCP_TOKEN")
+            .output(),
+    )
+    .await
+    .expect("child marked as inside WT must run in-process and exit on missing ego token")
+    .expect("spawn exe");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("EGO_MCP_TOKEN is required"));
+    assert!(cfg_path.exists());
 }

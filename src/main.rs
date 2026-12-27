@@ -11,6 +11,10 @@ use xianyu_mcp::xianyu::types::{ChatInput, ChatReadOptions};
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if xianyu_mcp::wt_tab::maybe_rehost_into_wt(&args) {
+        return;
+    }
     if let Err(err) = run().await {
         eprintln!("{err}");
         std::process::exit(1);

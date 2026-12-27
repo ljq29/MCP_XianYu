@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.3
+
+### Added
+
+- **Auto-attach to an existing Windows Terminal window**: on startup on
+  Windows, if `xianyu-mcp.exe` is not already inside a WT tab and a
+  `WindowsTerminal.exe` window was already running before this process started,
+  it opens a new tab (`wt -w last new-tab`) in that window running the same exe
+  and exits the old console. Only WT instances started before our process entry
+  count, plus the child `--inside-wt-tab` marker and `WT_SESSION` checks prevent
+  loops or false positives from WT started by/after this launch. Set
+  `XIANYU_MCP_NO_WT_TAB=1` to opt out.
+
 ## v0.2.2
 
 ### Fixed
