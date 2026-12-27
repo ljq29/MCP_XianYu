@@ -51,18 +51,25 @@ Node.js installation and no Visual C++ Redistributable required (the MSVC C
 runtime is linked statically). (You can also grab the zip bundle, which
 includes `start-xianyu-mcp.bat` and docs.)
 
-On first run `xianyu-mcp.exe` automatically creates `config.yaml` next to
-itself with comments and a random `xy_...` token.
+On first run `xianyu-mcp.exe` automatically creates a commented `config.yaml`
+next to itself and fills in a random `xy_...` bearer token (written back with
+comments preserved via `yaml-edit`).
 
-1. Start ego-bridge first (`start-ego-bridge.bat` in a normal terminal) and copy
-   the execute token it prints.
-2. Run `xianyu-mcp.exe` (double-click, or run `start-xianyu-mcp.bat` from a
-   terminal).
-3. On first run the exe creates a commented `config.yaml` next to itself, fills
-   in a random bearer `token`, and exits asking for `ego_mcp_token`. Edit
-   `config.yaml` and set `ego_mcp_token` to the token from step 1.
-4. Run `xianyu-mcp.exe` again. Once it is listening it prints the config path,
-   the MCP URL, the bearer token and a ready-to-paste `mcpServers` snippet:
+1. Start ego-bridge (`start-ego-bridge.bat` in a normal terminal, or run
+   `ego-bridge serve`). You normally do **not** need to copy its token manually:
+   when `ego_mcp_token` is empty, `xianyu-mcp` auto-discovers a verified execute
+   token from a local ego-bridge `config.yaml` (plaintext `token`) or legacy
+   DPAPI `.token.dpapi` files cross-checked by SHA-256 and `execute`/`admin`
+   scope in `tokens.json` (readonly tokens are never used). It also reads the
+   bridge `listen` address to find `/mcp` and falls back to
+   `http://127.0.0.1:8787/mcp`.
+2. Double-click `xianyu-mcp.exe` or run it from a terminal. It stays running
+   and immediately starts its MCP HTTP server **even if ego-bridge is not up
+   yet or no token has been found** (`/healthz` then returns `503` with
+   `ego: "error"`). Once ego-bridge starts or credentials become available it
+   connects automatically on health/tool checks — no process restart needed.
+3. It prints the config path, MCP URL, bearer token and a ready-to-paste
+   `mcpServers` snippet:
 
 ```json
 {
@@ -81,6 +88,29 @@ Kimi Code's `~/.kimi-code/mcp.json`). Keep the console private: anyone who can
 read the token can search Xianyu and message sellers as you. Press Ctrl+C to
 stop the server.
 
+### Command line options
+
+Like `ego-bridge`, running with no subcommand or with `serve` starts the
+server. `--help` / `-h` and `--version` / `-V` print help or version and exit
+immediately — they never create `config.yaml` and never rehost into Windows
+Terminal.
+
+```text
+xianyu-mcp [OPTIONS] [serve]
+
+Options:
+      --config <PATH>              Config file path (default: config.yaml next to exe)
+      --listen <HOST:PORT>         Bind address (env XIANYU_MCP_LISTEN)
+      --token <TOKEN>              MCP bearer token (env XIANYU_MCP_TOKEN)
+      --ego-mcp-url <URL>          ego-bridge MCP URL (env EGO_MCP_URL)
+      --ego-mcp-token <TOKEN>      Pin ego-bridge token; empty auto-discovers (env EGO_MCP_TOKEN)
+      --inbox-path <PATH>          Inbox JSON path (env XIANYU_INBOX_PATH)
+      --watch-interval-ms <MS>     Watch interval >= 10000 (env XIANYU_WATCH_INTERVAL_MS)
+      --rotate-token               Alias: --new-token, --rotate; regenerate MCP token
+  -h, --help                       Print help
+  -V, --version                    Print version
+```
+
 ### Windows Terminal tab hand-off
 
 On Windows, `xianyu-mcp.exe` checks **once at startup** whether a Windows
@@ -97,6 +127,8 @@ Terminal window was already running *before* this process started:
 - No Windows Terminal existed when this process started (even if WT is opened
   later or spawned during startup): simply runs in the current console and
   never moves itself afterwards.
+- Only server launches qualify: `--help`, `--version` and other/unknown
+  subcommands never rehost into a Windows Terminal tab.
 
 Set `XIANYU_MCP_NO_WT_TAB=1` to disable this hand-off. Double-clicking the exe
 when Windows Terminal is your Windows default terminal already opens it in a
@@ -106,14 +138,14 @@ WT tab, in which case `WT_SESSION` keeps it running directly there.
 
 Everything the server needs lives in `config.yaml` next to the executable
 (created from a commented template on first run). Precedence is
-**environment variables > `config.yaml` > built-in defaults**.
+**CLI flags > environment variables > `config.yaml` > built-in defaults**.
 
 | Key | Environment override | Default | Notes |
 | --- | --- | --- | --- |
 | `listen` | `XIANYU_MCP_LISTEN` | `0.0.0.0:8788` | `host:port`; use `127.0.0.1:8788` for loopback only |
 | `token` | `XIANYU_MCP_TOKEN` | generated `xy_...` | Bearer token; written back into `config.yaml` when empty |
-| `ego_mcp_url` | `EGO_MCP_URL` | `http://127.0.0.1:8787/mcp` | ego-bridge MCP endpoint |
-| `ego_mcp_token` | `EGO_MCP_TOKEN` | — | Required; ego-bridge execute token |
+| `ego_mcp_url` | `EGO_MCP_URL` | `http://127.0.0.1:8787/mcp` | ego-bridge MCP endpoint (also auto-probed from bridge config `listen`) |
+| `ego_mcp_token` | `EGO_MCP_TOKEN` | auto-discovered | Optional; leave empty to auto-discover & follow rotated tokens. Edits apply live without restart |
 | `inbox_path` | `XIANYU_INBOX_PATH` | `data/xianyu-inbox.json` | Relative paths resolve against the config file's directory |
 | `watch_interval_ms` | `XIANYU_WATCH_INTERVAL_MS` | `30000` | Integer >= 10000 |
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.2.5
+
+### Changed
+
+- **True single-exe, zero-touch config**: aligned startup and CLI behavior with
+  `ego-bridge` (`clap` CLI supporting no-subcommand serve or `serve`,
+  `--help`/`--version`, `--config` and flags for listen/token/ego URL/inbox/
+  interval, `--rotate-token` with `--new-token`/`--rotate` aliases). The exe
+  now **stays running** when `ego_mcp_token` is missing or ego-bridge is not up
+  yet instead of exiting with code 1; `/healthz` reports `503` (`ego: "error"`)
+  until connected and then recovers automatically without restarting.
+- **ego-bridge credential & URL auto-discovery**: when `ego_mcp_token` is empty,
+  finds a verified execute/admin token from a local ego-bridge `config.yaml`
+  (plaintext `token` respecting `token_scope`) or legacy hex-encoded DPAPI
+  `*.token.dpapi` files (decoded with `CryptUnprotectData`, UTF-16LE/UTF-8
+  aware, SHA-256 verified against `tokens.json` `execute`/`admin` clients —
+  readonly tokens are never used), and derives candidate `/mcp` URLs from
+  bridge `listen` or `settings.json` plus default `127.0.0.1:8787`. Explicit env/
+  CLI `ego_mcp_token` or `config.yaml` edits are picked up live without restart.
+- **Config write-back with `yaml-edit`**: token updates preserve YAML comments
+  and layout. Meta invocations (`--help`/`--version`/invalid subcommands) exit
+  via `clap` before any WT hand-off or config write, and `--help`/`--version`
+  are also excluded in the WT hand-off guard. Port bind failures now hint at an
+  already-running instance.
+
 ## v0.2.4
 
 ### Fixed

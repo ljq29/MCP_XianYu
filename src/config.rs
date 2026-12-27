@@ -32,7 +32,10 @@ token: ""
 # ego-bridge MCP endpoint that drives the browser (required).
 ego_mcp_url: "http://127.0.0.1:8787/mcp"
 
-# ego-bridge execute token, printed by start-ego-bridge.bat (required).
+# ego-bridge execute token (ego-bridge /mcp must expose the nodejs tool).
+# Empty (default): auto-discover a verified execute token from local ego-bridge
+# config.yaml or DPAPI token files and keep retrying until connected. Filling a
+# value pins that token. Edits are picked up while the server is running.
 ego_mcp_token: ""
 
 # Local inbox file for watched conversations. Relative paths resolve against
@@ -251,40 +254,15 @@ fn write_token_to_config(
     current_text: &str,
     token: &str,
 ) -> Result<(), String> {
-    let new_line = format!("token: \"{token}\"");
-    let parsed: Result<Value, _> = serde_yaml::from_str(current_text);
-    let can_edit_in_place = match &parsed {
-        Ok(Value::Mapping(_)) => true,
-        Ok(Value::Null) => false,
-        _ => false,
+    use std::str::FromStr;
+    let doc = match yaml_edit::Document::from_str(current_text) {
+        Ok(d) if d.as_mapping().is_some() => d,
+        _ => yaml_edit::Document::from_str(CONFIG_TEMPLATE).map_err(|e| e.to_string())?,
     };
-    let output = if can_edit_in_place {
-        let normalized = current_text.replace("\r\n", "\n");
-        let line_re = Regex::new(r"^token\s*:").unwrap();
-        let mut replaced = false;
-        let mut lines: Vec<String> = Vec::new();
-        for line in normalized.split('\n') {
-            if !replaced && line_re.is_match(line) {
-                lines.push(new_line.clone());
-                replaced = true;
-            } else {
-                lines.push(line.to_string());
-            }
-        }
-        if !replaced {
-            if lines.last().map(|l| l.is_empty()).unwrap_or(false) {
-                let len = lines.len();
-                lines.insert(len - 1, new_line);
-            } else {
-                lines.push(new_line);
-                lines.push(String::new());
-            }
-        }
-        lines.join("\n")
-    } else {
-        CONFIG_TEMPLATE.replace("token: \"\"", &new_line)
-    };
-    write_file_0600(config_path, &output).map_err(|e| e.to_string())
+    if let Some(mapping) = doc.as_mapping() {
+        mapping.set("token", token);
+    }
+    write_file_0600(config_path, &doc.to_string()).map_err(|e| e.to_string())
 }
 
 fn load_or_create_config_file(config_path: &Path) -> Result<(String, FileConfig, bool), String> {
@@ -335,11 +313,7 @@ pub fn load_config(
         env.get("EGO_MCP_TOKEN").map(|s| s.as_str()),
         file.ego_mcp_token.as_deref(),
     ])
-    .ok_or_else(|| {
-        format!(
-            "EGO_MCP_TOKEN is required (set ego_mcp_token in config.yaml or EGO_MCP_TOKEN){config_hint}"
-        )
-    })?;
+    .unwrap_or_default();
 
     let ego_mcp_url = first_non_empty(&[
         env.get("EGO_MCP_URL").map(|s| s.as_str()),
@@ -476,11 +450,8 @@ mod tests {
                 .contains("XIANYU_MCP_TOKEN")
         );
         env = HashMap::from([("XIANYU_MCP_TOKEN".into(), "tok".into())]);
-        assert!(
-            load_config(&env, &FileConfig::default(), &LoadConfigOptions::default())
-                .unwrap_err()
-                .contains("EGO_MCP_TOKEN")
-        );
+        let cfg = load_config(&env, &FileConfig::default(), &LoadConfigOptions::default()).unwrap();
+        assert_eq!(cfg.ego_mcp_token, "");
         assert_eq!(
             parse_listen_address("0.0.0.0:9000").unwrap(),
             ListenAddress {
@@ -515,7 +486,12 @@ mod tests {
         );
         let written = fs::read_to_string(&path).unwrap();
         assert!(written.contains("# xianyu-mcp configuration") && written.contains("PLAINTEXT"));
-        assert!(written.contains(&format!("token: \"{}\"", first.config.xianyu_token)));
+        assert!(Regex::new(&format!(
+            r#"(?m)^token:\s*["']?{}"#,
+            regex::escape(&first.config.xianyu_token)
+        ))
+        .unwrap()
+        .is_match(&written));
 
         let second = resolve_app_config(&env, false).unwrap();
         assert!(!second.config_created && !second.token_generated);

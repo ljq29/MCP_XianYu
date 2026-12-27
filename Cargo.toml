@@ -1,6 +1,6 @@
 [package]
 name = "xianyu-mcp"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "HTTP MCP server for Xianyu powered by ego-bridge"
 license = "MIT"
@@ -19,6 +19,7 @@ path = "src/lib.rs"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["macros"] }
 base64 = "0.22"
+clap = { version = "4", features = ["derive", "env"] }
 chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 http-body-util = "0.1"
@@ -28,6 +29,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
+sha2 = "0.10"
+yaml-edit = { version = "0.3.6", default-features = false }
 subtle = "2.6"
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
@@ -40,6 +43,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    "Win32_Security_Cryptography",
 ] }
 
 [dev-dependencies]

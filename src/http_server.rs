@@ -214,7 +214,12 @@ pub async fn start_http_server(
     let bind_host = listen.host.trim_start_matches('[').trim_end_matches(']');
     let listener = tokio::net::TcpListener::bind((bind_host, listen.port))
         .await
-        .map_err(|e| format!("Failed to listen on {}:{}: {e}", listen.host, listen.port))?;
+        .map_err(|e| {
+            format!(
+                "Failed to listen on {}:{}: {e} (if the port is already in use, is another xianyu-mcp already running?)",
+                listen.host, listen.port
+            )
+        })?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
 
     let server_shutdown = shutdown.clone();

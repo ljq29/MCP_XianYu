@@ -26,7 +26,57 @@ pub enum StartupDecision {
     SpawnIntoWt { wt_command: PathBuf },
 }
 
-pub fn decide_wt_startup(ctx: &StartupContext) -> StartupDecision {
+/// Whether arguments represent a server start (no subcommand or `serve`).
+/// Meta invocations (`--help`, `--version`) and other subcommands never rehost.
+pub fn is_host_serve_args(user_args: &[String]) -> bool {
+    let value_opts = [
+        "--config",
+        "--listen",
+        "--token",
+        "--ego-mcp-url",
+        "--ego-mcp-token",
+        "--inbox-path",
+        "--watch-interval-ms",
+    ];
+    let mut i = 0;
+    let mut seen_serve = false;
+    while i < user_args.len() {
+        let a = user_args[i].as_str();
+        if matches!(a, "--help" | "-h" | "--version" | "-V") {
+            return false;
+        }
+        if value_opts.contains(&a) {
+            i += 2;
+            if i > user_args.len() {
+                return false;
+            }
+            continue;
+        }
+        if value_opts
+            .iter()
+            .any(|opt| a.starts_with(&format!("{opt}=")))
+        {
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if a == "serve" && !seen_serve {
+            seen_serve = true;
+            i += 1;
+            continue;
+        }
+        return false;
+    }
+    true
+}
+
+pub fn decide_wt_startup(ctx: &StartupContext, user_args: &[String]) -> StartupDecision {
+    if !is_host_serve_args(user_args) {
+        return StartupDecision::RunHere;
+    }
     if ctx.in_wt_session || ctx.is_child_flag || ctx.disabled_by_env {
         return StartupDecision::RunHere;
     }
@@ -76,7 +126,7 @@ fn is_truthy_env(value: Option<String>) -> bool {
     }
 }
 
-fn build_startup_context(is_child_flag: bool) -> StartupContext {
+fn build_startup_context(is_child_flag: bool, user_args: &[String]) -> StartupContext {
     let in_wt_session = env::var("WT_SESSION")
         .ok()
         .map(|s| !s.trim().is_empty())
@@ -89,8 +139,10 @@ fn build_startup_context(is_child_flag: bool) -> StartupContext {
         preexisting_wt_at_entry: false,
         wt_command: None,
     };
-    if matches!(decide_wt_startup(&ctx_partial), StartupDecision::RunHere)
-        && (in_wt_session || is_child_flag || disabled_by_env)
+    if matches!(
+        decide_wt_startup(&ctx_partial, user_args),
+        StartupDecision::RunHere
+    ) && (!is_host_serve_args(user_args) || in_wt_session || is_child_flag || disabled_by_env)
     {
         return ctx_partial;
     }
@@ -108,8 +160,11 @@ fn build_startup_context(is_child_flag: bool) -> StartupContext {
 
 pub fn maybe_rehost_into_wt(user_args: &[String]) -> bool {
     let is_child_flag = user_args.iter().any(|a| a == WT_CHILD_FLAG);
-    let ctx = build_startup_context(is_child_flag);
-    let wt_command = match decide_wt_startup(&ctx) {
+    if !is_host_serve_args(user_args) {
+        return false;
+    }
+    let ctx = build_startup_context(is_child_flag, user_args);
+    let wt_command = match decide_wt_startup(&ctx, user_args) {
         StartupDecision::RunHere => return false,
         StartupDecision::SpawnIntoWt { wt_command } => wt_command,
     };
@@ -290,7 +345,7 @@ mod tests {
     #[test]
     fn opens_new_tab_only_when_wt_already_existed_before_entry() {
         assert_eq!(
-            decide_wt_startup(&base_ctx()),
+            decide_wt_startup(&base_ctx(), &[]),
             StartupDecision::SpawnIntoWt {
                 wt_command: PathBuf::from(r"C:\WindowsApps\wt.exe")
             }
@@ -301,29 +356,29 @@ mod tests {
     fn does_not_rehost_when_no_wt_at_entry_even_if_wt_appears_later() {
         let mut ctx = base_ctx();
         ctx.preexisting_wt_at_entry = false;
-        assert_eq!(decide_wt_startup(&ctx), StartupDecision::RunHere);
+        assert_eq!(decide_wt_startup(&ctx, &[]), StartupDecision::RunHere);
     }
 
     #[test]
     fn never_loops_inside_wt_or_its_own_child_tab() {
         let mut inside = base_ctx();
         inside.in_wt_session = true;
-        assert_eq!(decide_wt_startup(&inside), StartupDecision::RunHere);
+        assert_eq!(decide_wt_startup(&inside, &[]), StartupDecision::RunHere);
 
         let mut child = base_ctx();
         child.is_child_flag = true;
-        assert_eq!(decide_wt_startup(&child), StartupDecision::RunHere);
+        assert_eq!(decide_wt_startup(&child, &[]), StartupDecision::RunHere);
     }
 
     #[test]
     fn honors_disable_flag_and_missing_wt_binary() {
         let mut disabled = base_ctx();
         disabled.disabled_by_env = true;
-        assert_eq!(decide_wt_startup(&disabled), StartupDecision::RunHere);
+        assert_eq!(decide_wt_startup(&disabled, &[]), StartupDecision::RunHere);
 
         let mut no_wt_cmd = base_ctx();
         no_wt_cmd.wt_command = None;
-        assert_eq!(decide_wt_startup(&no_wt_cmd), StartupDecision::RunHere);
+        assert_eq!(decide_wt_startup(&no_wt_cmd, &[]), StartupDecision::RunHere);
     }
 
     #[test]
@@ -350,5 +405,39 @@ mod tests {
         assert!(!is_truthy_env(Some("false".into())));
         assert!(!is_truthy_env(Some("  ".into())));
         assert!(!is_truthy_env(None));
+    }
+
+    #[test]
+    fn non_server_and_meta_invocations_never_rehost() {
+        for args in [
+            vec!["token", "list"],
+            vec!["unknown"],
+            vec!["--help"],
+            vec!["-h"],
+            vec!["--version"],
+            vec!["-V"],
+            vec!["serve", "--help"],
+        ] {
+            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            assert_eq!(
+                decide_wt_startup(&base_ctx(), &owned),
+                StartupDecision::RunHere
+            );
+            assert!(!is_host_serve_args(&owned));
+        }
+        for args in [
+            vec![],
+            vec!["serve"],
+            vec!["--config", "custom.yaml", "serve"],
+            vec!["serve", "--listen", "127.0.0.1:9000", "--rotate-token"],
+            vec!["--ego-mcp-token=egb_x"],
+        ] {
+            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            assert!(is_host_serve_args(&owned), "expected serve args: {args:?}");
+            assert!(matches!(
+                decide_wt_startup(&base_ctx(), &owned),
+                StartupDecision::SpawnIntoWt { .. }
+            ));
+        }
     }
 }

@@ -1,9 +1,12 @@
+use clap::Parser;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
+use xianyu_mcp::cli::Cli;
 use xianyu_mcp::config::{parse_listen_address, resolve_app_config};
 use xianyu_mcp::ego::browser::BrowserSession;
-use xianyu_mcp::ego::client::{EgoMcpClient, NodejsCaller};
+use xianyu_mcp::ego::client::NodejsCaller;
+use xianyu_mcp::ego::dynamic_client::DynamicEgoClient;
 use xianyu_mcp::http_server::{start_http_server, HttpServerOptions};
 use xianyu_mcp::xianyu::inbox::{InboxController, InboxOptions, ReadChatFn};
 use xianyu_mcp::xianyu::service::XianyuService;
@@ -11,23 +14,34 @@ use xianyu_mcp::xianyu::types::{ChatInput, ChatReadOptions};
 
 #[tokio::main]
 async fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if xianyu_mcp::wt_tab::maybe_rehost_into_wt(&args) {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = match Cli::try_parse_from(
+        std::iter::once("xianyu-mcp".to_string()).chain(raw_args.iter().cloned()),
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            let code = err.exit_code();
+            let _ = err.print();
+            std::process::exit(code);
+        }
+    };
+
+    if xianyu_mcp::wt_tab::maybe_rehost_into_wt(&raw_args) {
         return;
     }
-    if let Err(err) = run().await {
+
+    if let Err(err) = run(cli).await {
         eprintln!("{err}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let rotate_token = args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--new-token" | "--rotate" | "--rotate-token"));
-    let env: HashMap<String, String> = std::env::vars().collect();
-    let resolved = resolve_app_config(&env, rotate_token)?;
+async fn run(cli: Cli) -> Result<(), String> {
+    let mut env: HashMap<String, String> = std::env::vars().collect();
+    let serve_args = cli.effective_serve_args();
+    serve_args.write_env_overrides(&mut env);
+
+    let resolved = resolve_app_config(&env, serve_args.rotate_token)?;
     let config = resolved.config;
 
     println!(
@@ -42,7 +56,7 @@ async fn run() -> Result<(), String> {
     if resolved.token_generated {
         println!(
             "{}",
-            if rotate_token {
+            if serve_args.rotate_token {
                 "Rotated the MCP token in config.yaml."
             } else {
                 "Generated a new MCP token and wrote it into config.yaml."
@@ -50,12 +64,13 @@ async fn run() -> Result<(), String> {
         );
     }
 
-    let ego_client = Arc::new(
-        EgoMcpClient::new(&config.ego_mcp_url, &config.ego_mcp_token).map_err(|e| e.message)?,
-    );
-    ego_client.connect().await.map_err(|e| e.message)?;
+    let dynamic = Arc::new(DynamicEgoClient::new(resolved.config_path.clone(), env));
+    let warm = dynamic.clone();
+    tokio::spawn(async move {
+        let _ = warm.check_health().await;
+    });
 
-    let caller: Arc<dyn NodejsCaller> = ego_client;
+    let caller: Arc<dyn NodejsCaller> = dynamic.clone();
     let browser = Arc::new(BrowserSession::new(caller));
     let service = Arc::new(XianyuService::new(browser.clone()));
     let service_for_chat = service.clone();
@@ -105,22 +120,28 @@ async fn run() -> Result<(), String> {
         "0.0.0.0" | "::" => "127.0.0.1".to_string(),
         other => other.to_string(),
     };
-    let mcp_url = format!("http://{}:{}/mcp", display_host, listen_addr.port);
+    let mcp_url = format!("http://{}:{}/mcp", display_host, http.port);
 
-    println!(
-        "xianyu-mcp listening on {}:{}",
-        listen_addr.host, listen_addr.port
-    );
+    println!("xianyu-mcp listening on {}:{}", listen_addr.host, http.port);
     println!("MCP: {mcp_url}");
-    println!(
-        "Health: http://{}:{}/healthz",
-        display_host, listen_addr.port
-    );
+    println!("Health: http://{}:{}/healthz", display_host, http.port);
     println!(
         "Inbox: {} (watch interval {}ms)",
         config.xianyu_inbox_path, config.xianyu_watch_interval_ms
     );
     println!("MCP token (Bearer): {}", config.xianyu_token);
+    println!(
+        "Ego bridge MCP: {} (token: {})",
+        config.ego_mcp_url,
+        if config.ego_mcp_token.trim().is_empty() {
+            "auto-discover from local ego-bridge"
+        } else {
+            "from config/env"
+        }
+    );
+    println!(
+        "Ego bridge connects lazily in the background; /healthz reflects live state and recovers without restarting this process."
+    );
     println!("MCP client config (add under \"mcpServers\"):");
     println!(
         "{}",

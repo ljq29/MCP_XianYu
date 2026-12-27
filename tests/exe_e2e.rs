@@ -149,44 +149,184 @@ fn free_port() -> u16 {
 }
 
 #[tokio::test]
-async fn exe_creates_config_and_exits_without_ego_token() {
+async fn exe_help_and_version_exit_without_creating_config_or_rehosting() {
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.yaml");
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
-            .env("XIANYU_MCP_CONFIG", &cfg_path)
-            .env("XIANYU_MCP_NO_WT_TAB", "1")
-            .env_remove("EGO_MCP_TOKEN")
-            .env_remove("XIANYU_MCP_TOKEN")
-            .output(),
+    for flag in ["--help", "--version"] {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+                .kill_on_drop(true)
+                .arg(flag)
+                .env("XIANYU_MCP_CONFIG", &cfg_path)
+                .env_remove("XIANYU_MCP_NO_WT_TAB")
+                .output(),
+        )
+        .await
+        .expect("help/version must exit quickly even when no opt-out env is set")
+        .unwrap();
+        assert_eq!(output.status.code(), Some(0), "flag {flag}");
+        assert!(!cfg_path.exists(), "{flag} must not create config.yaml");
+    }
+    assert!(!cfg_path.exists());
+}
+
+#[tokio::test]
+async fn exe_without_ego_token_stays_running_and_recovers_on_live_config_edit() {
+    // Mock ego-bridge instance that serves MCP and nodejs.
+    let state = Arc::new(MockEgoState::default());
+    let app = Router::new()
+        .route("/mcp", any(mock_ego_handler))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ego_port = listener.local_addr().unwrap().port();
+    let ego_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Closed port used initially so initial health check is unhealthy (503).
+    let closed_port = {
+        let l = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("config.yaml");
+    // Seed only ego_mcp_url; the exe must write its own token without wiping this.
+    std::fs::write(
+        &cfg_path,
+        format!("ego_mcp_url: \"http://127.0.0.1:{closed_port}/mcp\"\n"),
     )
-    .await
-    .expect("exe should exit quickly when ego_mcp_token is missing")
-    .expect("spawn exe");
+    .unwrap();
+    let server_port = free_port();
+    let log_path = dir.path().join("server.log");
+    let log_file = std::fs::File::create(&log_path).unwrap();
+    let err_file = log_file.try_clone().unwrap();
 
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "stderr: {:?}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("EGO_MCP_TOKEN is required"));
-
-    let written = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(written.contains("# xianyu-mcp configuration"));
-    assert!(written.contains("PLAINTEXT"));
-    assert!(written.contains("token: \"xy_"));
-
-    // Second run reuses the token and still fails on ego_mcp_token.
-    let second = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+        .kill_on_drop(true)
         .env("XIANYU_MCP_CONFIG", &cfg_path)
         .env("XIANYU_MCP_NO_WT_TAB", "1")
+        .env("EGO_BRIDGE_HOME", dir.path().join("nonexistent-ego-home"))
+        .env(
+            "EGO_MCP_CONFIG",
+            dir.path().join("nonexistent-bridge-cfg.yaml"),
+        )
         .env_remove("EGO_MCP_TOKEN")
-        .output()
+        .env_remove("XIANYU_MCP_TOKEN")
+        .env("XIANYU_MCP_LISTEN", format!("127.0.0.1:{server_port}"))
+        .env("XIANYU_INBOX_PATH", dir.path().join("inbox.json"))
+        .stdout(std::process::Stdio::from(log_file))
+        .stderr(std::process::Stdio::from(err_file))
+        .spawn()
+        .expect("spawn xianyu-mcp binary");
+
+    let base_url = format!("http://127.0.0.1:{server_port}");
+    let client = reqwest::Client::new();
+
+    let mut initial_503 = false;
+    for _ in 0..100 {
+        if let Ok(resp) = client.get(format!("{base_url}/healthz")).send().await {
+            if resp.status() == 503 {
+                let body: Value = resp.json().await.unwrap();
+                assert_eq!(body["inbox"], "ok");
+                assert_eq!(body["ego"], "error");
+                initial_503 = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        initial_503,
+        "server must start and report 503 ego=error rather than exiting"
+    );
+
+    let written = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(
+        regex_lite_find_token(&written).is_some(),
+        "token written back into config: {written}"
+    );
+    assert!(written.contains(&format!(
+        "ego_mcp_url: \"http://127.0.0.1:{closed_port}/mcp\""
+    )));
+
+    // Live edit config.yaml to point at the mock ego-bridge with a valid token.
+    let file_token = regex_lite_find_token(&written).expect("generated token in config.yaml");
+    let mut updated = written.replace(
+        &format!("ego_mcp_url: \"http://127.0.0.1:{closed_port}/mcp\""),
+        &format!("ego_mcp_url: \"http://127.0.0.1:{ego_port}/mcp\""),
+    );
+    updated.push_str(&format!("\nego_mcp_token: \"{EGO_TOKEN}\"\n"));
+    std::fs::write(&cfg_path, updated).unwrap();
+
+    let mut recovered = false;
+    for _ in 0..120 {
+        if let Ok(resp) = client.get(format!("{base_url}/healthz")).send().await {
+            if resp.status() == 200 {
+                let body: Value = resp.json().await.unwrap();
+                if body["ego"] == "ok" && body["status"] == "ok" {
+                    recovered = true;
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(
+        recovered,
+        "running process must recover after config edit without restart"
+    );
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "process must never have exited"
+    );
+
+    // Make sure the recovered MCP server works end-to-end.
+    let init = client
+        .post(format!("{base_url}/mcp"))
+        .header("authorization", format!("Bearer {file_token}"))
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+            })
+            .to_string(),
+        )
+        .send()
         .await
         .unwrap();
-    assert_eq!(second.status.code(), Some(1));
+    assert_eq!(init.status(), 200);
+    let sid = init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let call = client
+        .post(format!("{base_url}/mcp"))
+        .header("authorization", format!("Bearer {file_token}"))
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .header("mcp-session-id", &sid)
+        .body(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"xianyu_search","arguments":{"keyword":"相机"}}}).to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let body: Value = call.json().await.unwrap();
+    assert_eq!(
+        body["result"]["structuredContent"]["count"], 1,
+        "call response: {body}"
+    );
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    ego_server.abort();
 }
 
 #[tokio::test]
@@ -209,6 +349,7 @@ async fn compiled_exe_serves_health_and_mcp_end_to_end_against_mock_ego() {
     let log_file = std::fs::File::create(&log_path).unwrap();
     let err_file = log_file.try_clone().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+        .kill_on_drop(true)
         .env("XIANYU_MCP_CONFIG", &cfg_path)
         .env("XIANYU_MCP_NO_WT_TAB", "1")
         .env("EGO_MCP_URL", format!("http://127.0.0.1:{ego_port}/mcp"))
@@ -318,26 +459,61 @@ async fn compiled_exe_serves_health_and_mcp_end_to_end_against_mock_ego() {
     ego_server.abort();
 }
 
+fn regex_lite_find_token(yaml: &str) -> Option<String> {
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("token:") {
+            let t = rest.trim().trim_matches('"').trim_matches('\'');
+            if t.starts_with("xy_") {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[tokio::test]
 async fn inside_wt_marker_never_rehosts_even_without_wt_session_env() {
     let dir = tempfile::tempdir().unwrap();
     let cfg_path = dir.path().join("config.yaml");
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
-            .arg("--inside-wt-tab")
-            .env("XIANYU_MCP_CONFIG", &cfg_path)
-            .env_remove("XIANYU_MCP_NO_WT_TAB")
-            .env_remove("WT_SESSION")
-            .env_remove("EGO_MCP_TOKEN")
-            .env_remove("XIANYU_MCP_TOKEN")
-            .output(),
-    )
-    .await
-    .expect("child marked as inside WT must run in-process and exit on missing ego token")
-    .expect("spawn exe");
+    let closed_port = {
+        let l = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+        .kill_on_drop(true)
+        .arg("--inside-wt-tab")
+        .env("XIANYU_MCP_CONFIG", &cfg_path)
+        .env_remove("XIANYU_MCP_NO_WT_TAB")
+        .env_remove("WT_SESSION")
+        .env_remove("EGO_MCP_TOKEN")
+        .env("EGO_MCP_URL", format!("http://127.0.0.1:{closed_port}/mcp"))
+        .env("EGO_BRIDGE_HOME", dir.path().join("no-ego-home"))
+        .env("XIANYU_MCP_LISTEN", format!("127.0.0.1:{port}"))
+        .env("XIANYU_MCP_TOKEN", "xy_marker_inline_token_123")
+        .env("XIANYU_INBOX_PATH", dir.path().join("inbox.json"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("EGO_MCP_TOKEN is required"));
+    let mut saw_server = false;
+    for _ in 0..80 {
+        if let Ok(r) = reqwest::get(format!("http://127.0.0.1:{port}/healthz")).await {
+            if r.status() == 503 || r.status() == 200 {
+                saw_server = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_server,
+        "child with --inside-wt-tab must serve in-process without rehosting"
+    );
+    assert!(child.try_wait().unwrap().is_none());
     assert!(cfg_path.exists());
+    let _ = child.kill().await;
+    let _ = child.wait().await;
 }
