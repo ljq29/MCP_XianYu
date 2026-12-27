@@ -55,13 +55,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item target/release/xianyu-mcp.exe, start-xianyu-mcp.bat, README.md, CHANGELOG.md, LICENSE $dir/
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
-          $sha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$sha  $name.zip" | Set-Content -Path "dist/$name.zip.sha256" -Encoding ascii
-          Get-Content "dist/$name.zip.sha256"
+          Copy-Item target/release/xianyu-mcp.exe dist/xianyu-mcp.exe -Force
+          $exeSha = (Get-FileHash "dist/xianyu-mcp.exe" -Algorithm SHA256).Hash.ToLower()
+          "$exeSha  xianyu-mcp.exe" | Set-Content -Path "dist/xianyu-mcp.exe.sha256" -Encoding ascii
+          $zipSha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$zipSha  $name.zip" | Set-Content -Path "dist/$name.zip.sha256" -Encoding ascii
+          Get-Content "dist/xianyu-mcp.exe.sha256", "dist/$name.zip.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: |
+            dist/*.exe
             dist/*.zip
             dist/*.sha256
 
@@ -76,7 +80,7 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          find artifacts -type f \( -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
+          find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
           ls -la dist
       - name: Create release
         env:

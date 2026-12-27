@@ -44,10 +44,14 @@ Tools:
 
 ## Quick start on Windows (recommended)
 
-Download the Windows release zip from
+Download the single `xianyu-mcp.exe` file from
 [github.com/ljq29/MCP_XianYu/releases](https://github.com/ljq29/MCP_XianYu/releases)
-and extract it. The archive contains `xianyu-mcp.exe` and
-`start-xianyu-mcp.bat` side by side. No Node.js installation is needed.
+and put it in any folder. Only this one file is needed — no zip extraction and
+no Node.js installation required. (You can also grab the zip bundle, which
+includes `start-xianyu-mcp.bat` and docs.)
+
+On first run `xianyu-mcp.exe` automatically creates `config.yaml` next to
+itself with comments and a random `xy_...` token.
 
 1. Start ego-bridge first (`start-ego-bridge.bat` in a normal terminal) and copy
    the execute token it prints.
@@ -130,9 +134,10 @@ cargo run
 ## Releases
 
 Pushing a `v*` tag (or running the Release workflow manually) runs formatting,
-Clippy and tests, builds the exe on `windows-latest`, packages
-`xianyu-mcp-<tag>-win-x64.zip` with the exe, launcher, docs and a `.sha256`
-checksum, and publishes a GitHub release with notes from `CHANGELOG.md`. CI runs
+Clippy and tests, builds the exe on `windows-latest`, publishes standalone
+`xianyu-mcp.exe` + `xianyu-mcp.exe.sha256` and a
+`xianyu-mcp-<tag>-win-x64.zip` bundle (with launcher, docs and `.sha256`), with
+notes from `CHANGELOG.md`. CI runs
 formatting, Clippy, tests on Ubuntu and Windows and builds the release exe on
 Windows for every push to `main` and every pull request.
 

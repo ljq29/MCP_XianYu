@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.1
+
+### Changed
+
+- **Direct standalone exe on Releases**: the Release workflow now attaches
+  `xianyu-mcp.exe` (with `xianyu-mcp.exe.sha256`) directly to the GitHub
+  release alongside the zip bundle. Downloading the single exe is enough:
+  first run creates a commented `config.yaml` with a random token next to the
+  executable.
+
 ## v0.2.0
 
 ### Changed
