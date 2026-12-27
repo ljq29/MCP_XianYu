@@ -1,0 +1,166 @@
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use xianyu_mcp::config::{parse_listen_address, resolve_app_config};
+use xianyu_mcp::ego::browser::BrowserSession;
+use xianyu_mcp::ego::client::{EgoMcpClient, NodejsCaller};
+use xianyu_mcp::http_server::{start_http_server, HttpServerOptions};
+use xianyu_mcp::xianyu::inbox::{InboxController, InboxOptions, ReadChatFn};
+use xianyu_mcp::xianyu::service::XianyuService;
+use xianyu_mcp::xianyu::types::{ChatInput, ChatReadOptions};
+
+#[tokio::main]
+async fn main() {
+    if let Err(err) = run().await {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rotate_token = args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--new-token" | "--rotate" | "--rotate-token"));
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let resolved = resolve_app_config(&env, rotate_token)?;
+    let config = resolved.config;
+
+    println!(
+        "Config: {}{}",
+        resolved.config_path.display(),
+        if resolved.config_created {
+            " (template created)"
+        } else {
+            ""
+        }
+    );
+    if resolved.token_generated {
+        println!(
+            "{}",
+            if rotate_token {
+                "Rotated the MCP token in config.yaml."
+            } else {
+                "Generated a new MCP token and wrote it into config.yaml."
+            }
+        );
+    }
+
+    let ego_client = Arc::new(
+        EgoMcpClient::new(&config.ego_mcp_url, &config.ego_mcp_token).map_err(|e| e.message)?,
+    );
+    ego_client.connect().await.map_err(|e| e.message)?;
+
+    let caller: Arc<dyn NodejsCaller> = ego_client;
+    let browser = Arc::new(BrowserSession::new(caller));
+    let service = Arc::new(XianyuService::new(browser.clone()));
+    let service_for_chat = service.clone();
+
+    let read_chat: ReadChatFn = Arc::new(move |item_id, conversation_id| {
+        let svc = service_for_chat.clone();
+        Box::pin(async move {
+            svc.get_chat_inner(
+                ChatInput {
+                    id_or_url: item_id,
+                    limit: Some(50),
+                },
+                ChatReadOptions {
+                    page_label: Some("p4".to_string()),
+                    conversation_id,
+                },
+            )
+            .await
+        })
+    });
+
+    let mut inbox_options = InboxOptions::new(&config.xianyu_inbox_path, read_chat);
+    inbox_options.poll_interval_ms = config.xianyu_watch_interval_ms;
+    let inbox = InboxController::new(inbox_options);
+    inbox.start().await;
+
+    let tool_service: Arc<dyn xianyu_mcp::xianyu::types::XianyuToolService> = service.clone();
+    let http = match start_http_server(
+        &config.xianyu_listen,
+        &config.xianyu_token,
+        tool_service,
+        inbox.clone(),
+        HttpServerOptions::default(),
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            inbox.stop().await;
+            browser.close().await;
+            return Err(e);
+        }
+    };
+
+    let listen_addr = parse_listen_address(&config.xianyu_listen).map_err(|e| e.to_string())?;
+    let display_host = match listen_addr.host.as_str() {
+        "0.0.0.0" | "::" => "127.0.0.1".to_string(),
+        other => other.to_string(),
+    };
+    let mcp_url = format!("http://{}:{}/mcp", display_host, listen_addr.port);
+
+    println!(
+        "xianyu-mcp listening on {}:{}",
+        listen_addr.host, listen_addr.port
+    );
+    println!("MCP: {mcp_url}");
+    println!(
+        "Health: http://{}:{}/healthz",
+        display_host, listen_addr.port
+    );
+    println!(
+        "Inbox: {} (watch interval {}ms)",
+        config.xianyu_inbox_path, config.xianyu_watch_interval_ms
+    );
+    println!("MCP token (Bearer): {}", config.xianyu_token);
+    println!("MCP client config (add under \"mcpServers\"):");
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "xianyu": {
+                "type": "http",
+                "url": mcp_url,
+                "headers": { "Authorization": format!("Bearer {}", config.xianyu_token) }
+            }
+        }))
+        .unwrap()
+    );
+    println!("Keep this console private: anyone who can read the token can search Xianyu as you.");
+
+    wait_for_shutdown_signal().await;
+
+    inbox.stop().await;
+    http.close().await;
+    browser.close().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn wait_for_shutdown_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut sigint = signal(SignalKind::interrupt()).expect("install SIGINT handler");
+    let mut sigterm = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+    tokio::select! {
+        _ = sigint.recv() => {}
+        _ = sigterm.recv() => {}
+    }
+}
+
+#[cfg(windows)]
+async fn wait_for_shutdown_signal() {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+    let mut c = ctrl_c().expect("install CTRL_C handler");
+    let mut brk = ctrl_break().expect("install CTRL_BREAK handler");
+    let mut close = ctrl_close().expect("install CTRL_CLOSE handler");
+    let mut shutdown = ctrl_shutdown().expect("install CTRL_SHUTDOWN handler");
+    tokio::select! {
+        _ = c.recv() => {}
+        _ = brk.recv() => {}
+        _ = close.recv() => {}
+        _ = shutdown.recv() => {}
+    }
+}

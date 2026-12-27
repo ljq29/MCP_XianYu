@@ -18,16 +18,18 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
       - if: runner.os == 'Windows'
-        run: npm run build:exe
+        run: cargo build --release
       - if: runner.os == 'Windows'
-        run: |
-          Get-Item release/xianyu-mcp.exe | Select-Object Name, Length
         shell: pwsh
+        run: |
+          $exe = "target/release/xianyu-mcp.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          Get-Item $exe | Select-Object Name, Length

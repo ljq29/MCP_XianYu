@@ -4,6 +4,9 @@ HTTP MCP server that lets an agent search Xianyu (闲鱼) listings, read complet
 item details, and follow or answer buyer-seller conversations through
 [ego-bridge](https://github.com/ljq29/MCP_ego) driving an ego lite browser.
 
+Implemented in Rust (`tokio`, `axum`, `reqwest`) as a native standalone binary.
+No Node.js installation is needed to run it.
+
 Xianyu is an independent project and is not affiliated with or endorsed by
 Xianyu/Goofish. Use it with your own account and at your own risk.
 
@@ -27,10 +30,10 @@ Tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `xianyu_search` | Search listings with filters, sorting and paging |
+| `xianyu_search` | Search listings by keyword (`page` 1-50, `limit` 1-30) |
 | `xianyu_get_item` | Read full item details |
 | `xianyu_get_item_skus` | Read item SKU/variant options |
-| `xianyu_get_item_images` | Read item images |
+| `xianyu_get_item_images` | Download item images (up to 4) |
 | `xianyu_get_chat` | Read a conversation with a seller |
 | `xianyu_send_chat_message` | Send one seller message (requires explicit confirmation) |
 | `xianyu_watch_chat` | Watch a conversation for new seller messages |
@@ -95,44 +98,43 @@ and rotate it if it leaks:
   a new token, writes it back with all comments preserved, and uses it.
 - Or delete the `token` value and restart; a new one is generated.
 - Set `XIANYU_MCP_CONFIG` to use a different config file path. By default it is
-  `config.yaml` next to the executable (when run from source, in the current
-  directory).
+  `config.yaml` in the same directory as `xianyu-mcp.exe`.
+
+Environment variables are read from the process environment (export them in
+PowerShell or your shell before launching the exe; `.env` files are not loaded
+automatically).
 
 ## Build from source
 
-Requires Node.js 22 or newer.
+Requires a Rust stable toolchain (install via [rustup](https://rustup.rs/)).
+On Windows the MSVC toolchain uses the Visual Studio C++ build tools.
 
 ```bash
-npm ci
-npm test
-npm run typecheck
-npm run build:exe
+cargo test --all-targets
+cargo clippy --all-targets -- -D warnings
+cargo build --release
 ```
 
-`npm run build:exe` bundles `src/index.ts` into a single CommonJS script with
-esbuild, generates a Node.js single-executable-application blob, copies the
-running `node.exe`, and injects the blob with postject. The result is
-`release/xianyu-mcp.exe` (about 85 MiB, because it embeds the Node runtime). The
-exe is unsigned, so Windows SmartScreen may warn the first time.
+The native executable is written to `target/release/xianyu-mcp.exe` (or
+`target/release/xianyu-mcp` on Linux). `start-xianyu-mcp.bat` finds it next to
+itself, in `release\`, in `target\release\`, on `PATH`, or builds it with Cargo.
 
-For development without packaging:
+For development you can also run it directly with environment overrides:
 
-```bash
-cp .env.example .env   # set EGO_MCP_TOKEN and XIANYU_MCP_TOKEN
-npm run dev            # tsx with .env
-npm start              # node dist/index.js with .env
+```powershell
+$env:XIANYU_MCP_CONFIG = "C:\\path\\to\\dev-config.yaml"
+$env:EGO_MCP_TOKEN = "your-ego-bridge-token"
+cargo run
 ```
-
-When run from source, `config.yaml` is still created and read from the current
-directory, and environment variables (including `.env`) take precedence.
 
 ## Releases
 
-Pushing a `v*` tag (or running the Release workflow manually) builds the exe on
-`windows-latest`, packages `xianyu-mcp-<tag>-win-x64.zip` with the exe, launcher,
-docs and a `.sha256` checksum, and publishes a GitHub release with notes from
-`CHANGELOG.md`. CI runs typecheck and tests on Linux and Windows and builds the
-exe on Windows for every push to `main` and every pull request.
+Pushing a `v*` tag (or running the Release workflow manually) runs formatting,
+Clippy and tests, builds the exe on `windows-latest`, packages
+`xianyu-mcp-<tag>-win-x64.zip` with the exe, launcher, docs and a `.sha256`
+checksum, and publishes a GitHub release with notes from `CHANGELOG.md`. CI runs
+formatting, Clippy, tests on Ubuntu and Windows and builds the release exe on
+Windows for every push to `main` and every pull request.
 
 ## License
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.2.0
+
+### Changed
+
+- **Rewritten in Rust**: `xianyu-mcp` is now a native Rust (`tokio` + `axum` +
+  `reqwest`) binary with no Node.js runtime or Node SEA blob embedded.
+  Configuration, Streamable HTTP MCP sessions, tool schemas, error shapes,
+  secret redaction and browser scripts remain compatible with v0.1.0.
+- **Release size**: the standalone `xianyu-mcp.exe` is built directly with
+  `cargo build --release` (`lto = "thin"`, stripped symbols), dramatically
+  smaller than the Node SEA executable.
+
+### Added
+
+- **Rust test suite**: unit and integration coverage for config, search, item,
+  SKU, chat, image downloads, inbox diff/polling/persistence, browser lane
+  scheduling, ego-bridge MCP client reconnection, MCP tool contracts, HTTP
+  sessions/SSE and the real compiled `xianyu-mcp.exe` binary.
+- **Rust GitHub Actions**: CI runs `cargo fmt --check`, `cargo clippy -D warnings`
+  and `cargo test --all-targets` on Ubuntu and Windows; the Release workflow
+  builds and tests the Windows exe, publishes
+  `xianyu-mcp-<tag>-win-x64.zip` and `.sha256`, and works with both `v*` tag
+  pushes and manual `workflow_dispatch` runs.
+
 ## v0.1.0
 
 ### Added

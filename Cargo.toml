@@ -1,0 +1,45 @@
+[package]
+name = "xianyu-mcp"
+version = "0.2.0"
+edition = "2021"
+description = "HTTP MCP server for Xianyu powered by ego-bridge"
+license = "MIT"
+repository = "https://github.com/ljq29/MCP_XianYu"
+rust-version = "1.85"
+
+[[bin]]
+name = "xianyu-mcp"
+path = "src/main.rs"
+
+[lib]
+name = "xianyu_mcp"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = "0.1"
+axum = { version = "0.8", features = ["macros"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+http-body-util = "0.1"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+subtle = "2.6"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

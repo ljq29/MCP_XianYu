@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (defaults to v<version from package.json>)"
+        description: "Release tag (defaults to v<version from Cargo.toml>)"
         required: false
         type: string
         default: ""
@@ -18,23 +18,42 @@ jobs:
   build:
     name: build (windows-x64)
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.resolve_tag.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build:exe
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Resolve release tag
+        id: resolve_tag
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="$INPUT_TAG"
+            if [ -z "$tag" ]; then
+              version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+              tag="v${version}"
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
+      - run: cargo build --release
       - name: Package
         shell: pwsh
         run: |
-          $name = "xianyu-mcp-$env:GITHUB_REF_NAME-win-x64"
+          $tag = "${{ steps.resolve_tag.outputs.tag }}"
+          $name = "xianyu-mcp-$tag-win-x64"
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item release/xianyu-mcp.exe, start-xianyu-mcp.bat, README.md, CHANGELOG.md, LICENSE $dir/
+          Copy-Item target/release/xianyu-mcp.exe, start-xianyu-mcp.bat, README.md, CHANGELOG.md, LICENSE $dir/
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
           $sha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$sha  $name.zip" | Set-Content -Path "dist/$name.zip.sha256" -Encoding ascii
@@ -62,28 +81,21 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.tag_name }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            tag="$GITHUB_REF_NAME"
             verify=(--verify-tag)
           else
-            tag="$INPUT_TAG"
-            if [ -z "$tag" ]; then
-              version=$(node -p "require('./package.json').version")
-              tag="v${version}"
-            fi
             verify=()
           fi
-          # Prefer this tag's section; fall back to Unreleased or the whole top entry.
-          awk -v tag="## $tag" '$0 == tag {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
+          awk -v tag="## $TAG" '$0 == tag {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
             awk '/^## Unreleased/{found=1; next} /^## /{found=0} found' CHANGELOG.md > notes.md
           fi
           if [ ! -s notes.md ]; then
-            echo "Release $tag" > notes.md
+            echo "Release $TAG" > notes.md
           fi
-          gh release create "$tag" dist/* \
+          gh release create "$TAG" dist/* \
             --target "$GITHUB_SHA" \
-            --title "$tag" \
+            --title "$TAG" \
             --notes-file notes.md "${verify[@]}"
