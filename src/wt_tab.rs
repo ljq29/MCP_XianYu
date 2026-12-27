@@ -7,27 +7,83 @@ use std::time::{Duration, Instant};
 pub const WT_CHILD_FLAG: &str = "--inside-wt-tab";
 pub const WT_DISABLE_ENV: &str = "XIANYU_MCP_NO_WT_TAB";
 pub const WT_PATH_OVERRIDE_ENV: &str = "XIANYU_MCP_WT_PATH";
-#[cfg(windows)]
-const WT_PROCESS_NAME: &str = "WindowsTerminal.exe";
 const WT_SPAWN_TIMEOUT_MS: u64 = 3_000;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartupContext {
-    pub in_wt_session: bool,
-    pub is_child_flag: bool,
-    pub disabled_by_env: bool,
-    pub preexisting_wt_at_entry: bool,
-    pub wt_command: Option<PathBuf>,
+#[derive(Debug, Clone, Default)]
+pub struct HostWindowInfo {
+    pub hwnd: Option<u64>,
+    pub console_class: String,
+    pub last_owner: u64,
 }
 
+/// Startup topology decision. Pure data so the policy is unit-testable on all OSes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StartupDecision {
+pub enum WtStartupAction {
     RunHere,
-    SpawnIntoWt { wt_command: PathBuf },
+    JoinExistingTab {
+        wt_command: PathBuf,
+        target_hwnd: u64,
+    },
+    CreateNewWtWindow {
+        wt_command: PathBuf,
+    },
 }
 
-/// Whether arguments represent a server start (no subcommand or `serve`).
-/// Meta invocations (`--help`, `--version`) and other subcommands never rehost.
+/// `visible_wt_hwnds_zorder` lists visible top-level WT window HWNDs in EnumWindows Z-order
+/// (front-most first). `our_hosting_hwnd` is the top-level WT window HWND that currently
+/// hosts our own console (from GetConsoleWindow -> GW_OWNER), or None if we are not in WT.
+pub fn decide_wt_action(
+    is_server_args: bool,
+    is_child_flag: bool,
+    disabled_by_env: bool,
+    in_wt_session: bool,
+    our_hosting_hwnd: Option<u64>,
+    visible_wt_hwnds_zorder: &[u64],
+    wt_command: Option<PathBuf>,
+) -> WtStartupAction {
+    if !is_server_args || is_child_flag || disabled_by_env {
+        return WtStartupAction::RunHere;
+    }
+    let Some(wt) = wt_command else {
+        return WtStartupAction::RunHere;
+    };
+
+    if our_hosting_hwnd.is_some() {
+        let mut other_windows: Vec<u64> = Vec::new();
+        for h in visible_wt_hwnds_zorder {
+            if Some(*h) != our_hosting_hwnd && !other_windows.contains(h) {
+                other_windows.push(*h);
+            }
+        }
+        if let Some(target) = other_windows.first().copied() {
+            return WtStartupAction::JoinExistingTab {
+                wt_command: wt,
+                target_hwnd: target,
+            };
+        }
+        return WtStartupAction::RunHere;
+    }
+
+    if in_wt_session {
+        return WtStartupAction::RunHere;
+    }
+
+    let mut visible: Vec<u64> = Vec::new();
+    for h in visible_wt_hwnds_zorder {
+        if !visible.contains(h) {
+            visible.push(*h);
+        }
+    }
+    if let Some(target) = visible.first().copied() {
+        return WtStartupAction::JoinExistingTab {
+            wt_command: wt,
+            target_hwnd: target,
+        };
+    }
+
+    WtStartupAction::CreateNewWtWindow { wt_command: wt }
+}
+
 pub fn is_host_serve_args(user_args: &[String]) -> bool {
     let value_opts = [
         "--config",
@@ -73,32 +129,31 @@ pub fn is_host_serve_args(user_args: &[String]) -> bool {
     true
 }
 
-pub fn decide_wt_startup(ctx: &StartupContext, user_args: &[String]) -> StartupDecision {
-    if !is_host_serve_args(user_args) {
-        return StartupDecision::RunHere;
-    }
-    if ctx.in_wt_session || ctx.is_child_flag || ctx.disabled_by_env {
-        return StartupDecision::RunHere;
-    }
-    if !ctx.preexisting_wt_at_entry {
-        return StartupDecision::RunHere;
-    }
-    match &ctx.wt_command {
-        Some(wt) => StartupDecision::SpawnIntoWt {
-            wt_command: wt.clone(),
-        },
-        None => StartupDecision::RunHere,
-    }
+pub fn build_wt_join_tab_args(
+    exe_path: &Path,
+    current_dir: &Path,
+    user_args: &[String],
+) -> Vec<String> {
+    build_wt_command_args("last", exe_path, current_dir, user_args)
 }
 
-pub fn build_wt_new_tab_args(
+pub fn build_wt_new_window_args(
+    exe_path: &Path,
+    current_dir: &Path,
+    user_args: &[String],
+) -> Vec<String> {
+    build_wt_command_args("new", exe_path, current_dir, user_args)
+}
+
+fn build_wt_command_args(
+    target: &str,
     exe_path: &Path,
     current_dir: &Path,
     user_args: &[String],
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-w".into(),
-        "last".into(),
+        target.into(),
         "new-tab".into(),
         "--title".into(),
         "xianyu-mcp".into(),
@@ -126,72 +181,111 @@ fn is_truthy_env(value: Option<String>) -> bool {
     }
 }
 
-fn build_startup_context(is_child_flag: bool, user_args: &[String]) -> StartupContext {
-    let in_wt_session = env::var("WT_SESSION")
-        .ok()
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    let disabled_by_env = is_truthy_env(env::var(WT_DISABLE_ENV).ok());
-    let ctx_partial = StartupContext {
-        in_wt_session,
-        is_child_flag,
-        disabled_by_env,
-        preexisting_wt_at_entry: false,
-        wt_command: None,
-    };
-    if matches!(
-        decide_wt_startup(&ctx_partial, user_args),
-        StartupDecision::RunHere
-    ) && (!is_host_serve_args(user_args) || in_wt_session || is_child_flag || disabled_by_env)
-    {
-        return ctx_partial;
+pub fn maybe_rehost_into_wt(user_args: &[String]) -> bool {
+    let is_server_args = is_host_serve_args(user_args);
+    let is_child_flag = user_args.iter().any(|a| a == WT_CHILD_FLAG);
+    let disabled = is_truthy_env(env::var(WT_DISABLE_ENV).ok());
+    if !is_server_args || is_child_flag || disabled {
+        return false;
     }
 
-    // Snapshot pre-existing WT processes BEFORE anything in our startup runs.
-    // Only WT instances whose creation time predates our own process count.
-    let preexisting = preexisting_wt_at_entry();
-    let wt_command = if preexisting { find_wt_exe() } else { None };
-    StartupContext {
-        preexisting_wt_at_entry: preexisting,
+    let our_info = our_hosting_wt_info();
+    let our_hosting = our_info.hwnd;
+    let visible_windows = visible_wt_hwnds();
+    let wt_command = find_wt_exe();
+    let wt_session_set = env::var("WT_SESSION")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
+    let action = decide_wt_action(
+        is_server_args,
+        is_child_flag,
+        disabled,
+        wt_session_set,
+        our_hosting,
+        &visible_windows,
         wt_command,
-        ..ctx_partial
+    );
+
+    let line = format!(
+        "[xianyu-mcp] wt check: WT_SESSION={} console_class={} hosting={:?} last_owner={} visible={:?} decision={}",
+        wt_session_set,
+        our_info.console_class,
+        our_hosting,
+        our_info.last_owner,
+        visible_windows,
+        match &action {
+            WtStartupAction::RunHere => "run-here".to_string(),
+            WtStartupAction::JoinExistingTab { target_hwnd, .. } =>
+                format!("join-tab({target_hwnd})"),
+            WtStartupAction::CreateNewWtWindow { .. } => "new-window".to_string(),
+        }
+    );
+    eprintln!("{line}");
+    if let Some(debug_file) = env::var_os("XIANYU_MCP_WT_DEBUG_FILE").filter(|s| !s.is_empty()) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(debug_file)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    match action {
+        WtStartupAction::RunHere => false,
+        WtStartupAction::JoinExistingTab {
+            wt_command,
+            target_hwnd,
+        } => {
+            focus_window(target_hwnd);
+            run_wt_handoff(&wt_command, user_args, false)
+        }
+        WtStartupAction::CreateNewWtWindow { wt_command } => {
+            run_wt_handoff(&wt_command, user_args, true)
+        }
     }
 }
 
-pub fn maybe_rehost_into_wt(user_args: &[String]) -> bool {
-    let is_child_flag = user_args.iter().any(|a| a == WT_CHILD_FLAG);
-    if !is_host_serve_args(user_args) {
-        return false;
-    }
-    let ctx = build_startup_context(is_child_flag, user_args);
-    let wt_command = match decide_wt_startup(&ctx, user_args) {
-        StartupDecision::RunHere => return false,
-        StartupDecision::SpawnIntoWt { wt_command } => wt_command,
-    };
-
+fn run_wt_handoff(wt_command: &Path, user_args: &[String], new_window: bool) -> bool {
     let exe = match env::current_exe() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("[xianyu-mcp] cannot resolve current exe path for WT tab: {e}");
+            eprintln!("[xianyu-mcp] cannot resolve current exe path for WT launch: {e}");
             return false;
         }
     };
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let wt_args = build_wt_new_tab_args(&exe, &cwd, user_args);
+    let wt_args = if new_window {
+        build_wt_new_window_args(&exe, &cwd, user_args)
+    } else {
+        build_wt_join_tab_args(&exe, &cwd, user_args)
+    };
 
-    match try_spawn_wt_new_tab(&wt_command, &wt_args) {
+    match try_spawn_wt(wt_command, &wt_args) {
         Ok(()) => {
-            eprintln!("[xianyu-mcp] opened a tab in an existing Windows Terminal window; exiting this console.");
+            if new_window {
+                eprintln!(
+                    "[xianyu-mcp] opened a new Windows Terminal window for the server; exiting this console."
+                );
+            } else {
+                eprintln!(
+                    "[xianyu-mcp] opened a tab in an existing Windows Terminal window; exiting this console."
+                );
+            }
             true
         }
         Err(msg) => {
-            eprintln!("[xianyu-mcp] failed to open a Windows Terminal tab ({msg}); continuing in the current console.");
+            eprintln!(
+                "[xianyu-mcp] failed to launch Windows Terminal ({msg}); continuing in the current console."
+            );
             false
         }
     }
 }
 
-fn try_spawn_wt_new_tab(wt_command: &Path, args: &[String]) -> Result<(), String> {
+fn try_spawn_wt(wt_command: &Path, args: &[String]) -> Result<(), String> {
     let mut child = Command::new(wt_command)
         .args(args)
         .stdin(Stdio::null())
@@ -209,7 +303,7 @@ fn try_spawn_wt_new_tab(wt_command: &Path, args: &[String]) -> Result<(), String
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("timed out waiting for wt.exe to hand off the tab".to_string());
+                    return Err("timed out waiting for wt.exe to hand off".to_string());
                 }
                 thread::sleep(Duration::from_millis(50));
             }
@@ -246,165 +340,292 @@ fn find_wt_exe() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn preexisting_wt_at_entry() -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+fn window_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+#[cfg(windows)]
+fn visible_wt_hwnds() -> Vec<u64> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
+
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> windows_sys::core::BOOL {
+        if IsWindowVisible(hwnd) != 0 && window_class_name(hwnd) == "CASCADIA_HOSTING_WINDOW_CLASS"
+        {
+            let vec = &mut *(lparam as *mut Vec<u64>);
+            let id = hwnd as usize as u64;
+            if !vec.contains(&id) {
+                vec.push(id);
+            }
+        }
+        1
+    }
+    let mut out: Vec<u64> = Vec::new();
+    unsafe {
+        EnumWindows(Some(cb), (&mut out as *mut Vec<u64>) as LPARAM);
+    }
+    out
+}
+
+#[cfg(windows)]
+fn our_hosting_wt_info() -> HostWindowInfo {
+    use std::collections::HashMap;
+    use std::thread;
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
     };
 
-    struct HandleGuard(HANDLE);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if !self.0.is_null() {
-                    CloseHandle(self.0);
-                }
-            }
+    fn is_valid_wt_top(hwnd: HWND) -> bool {
+        unsafe {
+            !hwnd.is_null()
+                && IsWindowVisible(hwnd) != 0
+                && window_class_name(hwnd) == "CASCADIA_HOSTING_WINDOW_CLASS"
         }
-    }
-
-    unsafe fn creation_time(h: HANDLE) -> Option<u64> {
-        let mut ct = std::mem::zeroed::<FILETIME>();
-        let mut et = std::mem::zeroed::<FILETIME>();
-        let mut kt = std::mem::zeroed::<FILETIME>();
-        let mut ut = std::mem::zeroed::<FILETIME>();
-        if GetProcessTimes(h, &mut ct, &mut et, &mut kt, &mut ut) == 0 {
-            return None;
-        }
-        Some(((ct.dwHighDateTime as u64) << 32) | ct.dwLowDateTime as u64)
     }
 
     unsafe {
-        let self_start = match creation_time(GetCurrentProcess()) {
-            Some(t) => t,
-            None => return false,
-        };
-        let snap = HandleGuard(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-        if snap.0.is_null() || snap.0 == INVALID_HANDLE_VALUE {
-            return false;
-        }
-        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        if Process32FirstW(snap.0, &mut entry) == 0 {
-            return false;
-        }
-        loop {
-            if entry.th32ProcessID != std::process::id() {
-                let len = entry
-                    .szExeFile
-                    .iter()
-                    .position(|c| *c == 0)
-                    .unwrap_or(entry.szExeFile.len());
-                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case(WT_PROCESS_NAME) {
-                    let proc = HandleGuard(OpenProcess(
-                        PROCESS_QUERY_LIMITED_INFORMATION,
-                        0,
-                        entry.th32ProcessID,
-                    ));
-                    if !proc.0.is_null() {
-                        if let Some(wt_start) = creation_time(proc.0) {
-                            if wt_start < self_start {
-                                return true;
-                            }
-                        }
+        let ch = GetConsoleWindow();
+        let console_class = window_class_name(ch);
+        if !ch.is_null() && console_class == "PseudoConsoleWindow" {
+            let mut prev_owner: Option<u64> = None;
+            let mut last_owner = 0u64;
+            for _ in 0..15 {
+                let owner = GetWindow(ch, GW_OWNER);
+                last_owner = owner as usize as u64;
+                if is_valid_wt_top(owner) {
+                    let id = owner as usize as u64;
+                    if prev_owner == Some(id) {
+                        return HostWindowInfo {
+                            hwnd: Some(id),
+                            console_class,
+                            last_owner,
+                        };
+                    }
+                    prev_owner = Some(id);
+                } else {
+                    prev_owner = None;
+                }
+                thread::sleep(Duration::from_millis(80));
+            }
+
+            struct Guard(HANDLE);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    if !self.0.is_null() {
+                        unsafe { CloseHandle(self.0) };
                     }
                 }
             }
-            if Process32NextW(snap.0, &mut entry) == 0 {
+            let snap = Guard(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+            if !snap.0.is_null() && snap.0 != INVALID_HANDLE_VALUE {
+                let mut parents: HashMap<u32, (String, u32)> = HashMap::new();
+                let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+                entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+                if Process32FirstW(snap.0, &mut entry) != 0 {
+                    loop {
+                        let len = entry
+                            .szExeFile
+                            .iter()
+                            .position(|c| *c == 0)
+                            .unwrap_or(entry.szExeFile.len());
+                        parents.insert(
+                            entry.th32ProcessID,
+                            (
+                                String::from_utf16_lossy(&entry.szExeFile[..len]),
+                                entry.th32ParentProcessID,
+                            ),
+                        );
+                        if Process32NextW(snap.0, &mut entry) == 0 {
+                            break;
+                        }
+                    }
+                }
+                let mut cur = std::process::id();
+                let mut wt_pid = None;
+                for _ in 0..10 {
+                    let Some((name, parent)) = parents.get(&cur) else {
+                        break;
+                    };
+                    if name.eq_ignore_ascii_case("WindowsTerminal.exe") {
+                        wt_pid = Some(cur);
+                        break;
+                    }
+                    if *parent == 0 || *parent == cur {
+                        break;
+                    }
+                    cur = *parent;
+                }
+                if let Some(pid) = wt_pid {
+                    let mut matches: Vec<u64> = Vec::new();
+                    for id in visible_wt_hwnds() {
+                        let hwnd = id as usize as HWND;
+                        let mut wp = 0u32;
+                        GetWindowThreadProcessId(hwnd, &mut wp);
+                        if wp == pid && !matches.contains(&id) {
+                            matches.push(id);
+                        }
+                    }
+                    if matches.len() == 1 {
+                        return HostWindowInfo {
+                            hwnd: Some(matches[0]),
+                            console_class,
+                            last_owner,
+                        };
+                    }
+                }
+            }
+            return HostWindowInfo {
+                hwnd: None,
+                console_class,
+                last_owner,
+            };
+        }
+        HostWindowInfo {
+            hwnd: None,
+            console_class,
+            last_owner: 0,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn focus_window(hwnd_u64: u64) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, SetForegroundWindow,
+    };
+    let h = hwnd_u64 as usize as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        for _ in 0..2 {
+            keybd_event(0x12, 0, 0, 0);
+            keybd_event(0x12, 0, 2, 0);
+            BringWindowToTop(h);
+            SetForegroundWindow(h);
+            thread::sleep(Duration::from_millis(150));
+            if GetForegroundWindow() == h {
                 break;
             }
         }
-        false
     }
 }
 
 #[cfg(not(windows))]
-fn preexisting_wt_at_entry() -> bool {
-    false
+fn visible_wt_hwnds() -> Vec<u64> {
+    Vec::new()
 }
+
+#[cfg(not(windows))]
+fn our_hosting_wt_info() -> HostWindowInfo {
+    HostWindowInfo::default()
+}
+
+#[cfg(not(windows))]
+fn focus_window(_hwnd_u64: u64) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn base_ctx() -> StartupContext {
-        StartupContext {
-            in_wt_session: false,
-            is_child_flag: false,
-            disabled_by_env: false,
-            preexisting_wt_at_entry: true,
-            wt_command: Some(PathBuf::from(r"C:\WindowsApps\wt.exe")),
-        }
+    fn wt() -> Option<PathBuf> {
+        Some(PathBuf::from(r"C:\WindowsApps\wt.exe"))
     }
 
     #[test]
-    fn opens_new_tab_only_when_wt_already_existed_before_entry() {
+    fn conhost_with_existing_wt_joins_existing_window_not_new_window() {
+        let action = decide_wt_action(true, false, false, false, None, &[526942], wt());
         assert_eq!(
-            decide_wt_startup(&base_ctx(), &[]),
-            StartupDecision::SpawnIntoWt {
+            action,
+            WtStartupAction::JoinExistingTab {
+                wt_command: PathBuf::from(r"C:\WindowsApps\wt.exe"),
+                target_hwnd: 526942,
+            }
+        );
+    }
+
+    #[test]
+    fn system_created_new_wt_window_escapes_into_other_preexisting_window() {
+        let action = decide_wt_action(
+            true,
+            false,
+            false,
+            true,
+            Some(999999),
+            &[999999, 526942],
+            wt(),
+        );
+        assert_eq!(
+            action,
+            WtStartupAction::JoinExistingTab {
+                wt_command: PathBuf::from(r"C:\WindowsApps\wt.exe"),
+                target_hwnd: 526942,
+            }
+        );
+    }
+
+    #[test]
+    fn in_wt_but_host_unknown_never_guesses_from_zorder() {
+        let action = decide_wt_action(true, false, false, true, None, &[999999, 526942], wt());
+        assert_eq!(action, WtStartupAction::RunHere);
+    }
+
+    #[test]
+    fn already_in_existing_wt_tab_with_no_other_windows_runs_here() {
+        let action = decide_wt_action(true, false, false, true, Some(526942), &[526942], wt());
+        assert_eq!(action, WtStartupAction::RunHere);
+    }
+
+    #[test]
+    fn no_preexisting_window_and_not_in_wt_creates_new_wt_window() {
+        let action = decide_wt_action(true, false, false, false, None, &[], wt());
+        assert_eq!(
+            action,
+            WtStartupAction::CreateNewWtWindow {
                 wt_command: PathBuf::from(r"C:\WindowsApps\wt.exe")
             }
         );
     }
 
     #[test]
-    fn does_not_rehost_when_no_wt_at_entry_even_if_wt_appears_later() {
-        let mut ctx = base_ctx();
-        ctx.preexisting_wt_at_entry = false;
-        assert_eq!(decide_wt_startup(&ctx, &[]), StartupDecision::RunHere);
+    fn system_created_new_wt_window_with_no_other_windows_runs_here_without_duplicating() {
+        let action = decide_wt_action(true, false, false, true, Some(999999), &[999999], wt());
+        assert_eq!(action, WtStartupAction::RunHere);
     }
 
     #[test]
-    fn never_loops_inside_wt_or_its_own_child_tab() {
-        let mut inside = base_ctx();
-        inside.in_wt_session = true;
-        assert_eq!(decide_wt_startup(&inside, &[]), StartupDecision::RunHere);
-
-        let mut child = base_ctx();
-        child.is_child_flag = true;
-        assert_eq!(decide_wt_startup(&child, &[]), StartupDecision::RunHere);
-    }
-
-    #[test]
-    fn honors_disable_flag_and_missing_wt_binary() {
-        let mut disabled = base_ctx();
-        disabled.disabled_by_env = true;
-        assert_eq!(decide_wt_startup(&disabled, &[]), StartupDecision::RunHere);
-
-        let mut no_wt_cmd = base_ctx();
-        no_wt_cmd.wt_command = None;
-        assert_eq!(decide_wt_startup(&no_wt_cmd, &[]), StartupDecision::RunHere);
-    }
-
-    #[test]
-    fn new_tab_args_forward_user_flags_and_append_marker_once() {
-        let args = build_wt_new_tab_args(
-            Path::new(r"C:\My Tools\xianyu-mcp.exe"),
-            Path::new(r"C:\Work Dir"),
-            &["--rotate-token".to_string(), WT_CHILD_FLAG.to_string()],
+    fn child_marker_env_optout_and_non_server_args_never_rehost() {
+        assert_eq!(
+            decide_wt_action(true, true, false, false, None, &[1], wt()),
+            WtStartupAction::RunHere
         );
-        assert_eq!(&args[0..3], ["-w", "last", "new-tab"]);
-        assert!(args.windows(2).any(|w| w == ["--title", "xianyu-mcp"]));
-        assert!(args.windows(2).any(|w| w == ["-d", r"C:\Work Dir"]));
-        assert_eq!(args[8], r"C:\My Tools\xianyu-mcp.exe");
-        assert!(args.contains(&"--rotate-token".to_string()));
-        assert_eq!(args.iter().filter(|a| *a == WT_CHILD_FLAG).count(), 1);
-        assert_eq!(args.last(), Some(&WT_CHILD_FLAG.to_string()));
-    }
-
-    #[test]
-    fn truthy_env_parser_handles_flags() {
-        assert!(is_truthy_env(Some("1".into())));
-        assert!(is_truthy_env(Some("yes".into())));
-        assert!(!is_truthy_env(Some("0".into())));
-        assert!(!is_truthy_env(Some("false".into())));
-        assert!(!is_truthy_env(Some("  ".into())));
-        assert!(!is_truthy_env(None));
+        assert_eq!(
+            decide_wt_action(true, false, true, false, None, &[1], wt()),
+            WtStartupAction::RunHere
+        );
+        assert_eq!(
+            decide_wt_action(false, false, false, false, None, &[1], wt()),
+            WtStartupAction::RunHere
+        );
+        assert_eq!(
+            decide_wt_action(true, false, false, false, None, &[1], None),
+            WtStartupAction::RunHere
+        );
     }
 
     #[test]
@@ -419,11 +640,7 @@ mod tests {
             vec!["serve", "--help"],
         ] {
             let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            assert_eq!(
-                decide_wt_startup(&base_ctx(), &owned),
-                StartupDecision::RunHere
-            );
-            assert!(!is_host_serve_args(&owned));
+            assert!(!is_host_serve_args(&owned), "must reject {args:?}");
         }
         for args in [
             vec![],
@@ -434,10 +651,35 @@ mod tests {
         ] {
             let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
             assert!(is_host_serve_args(&owned), "expected serve args: {args:?}");
-            assert!(matches!(
-                decide_wt_startup(&base_ctx(), &owned),
-                StartupDecision::SpawnIntoWt { .. }
-            ));
         }
+    }
+
+    #[test]
+    fn join_and_new_window_args_have_correct_window_flags_and_marker_once() {
+        let join = build_wt_join_tab_args(
+            Path::new(r"C:\My Tools\xianyu-mcp.exe"),
+            Path::new(r"C:\Work Dir"),
+            &["--rotate-token".to_string(), WT_CHILD_FLAG.to_string()],
+        );
+        assert_eq!(&join[0..3], ["-w", "last", "new-tab"]);
+        assert_eq!(join[8], r"C:\My Tools\xianyu-mcp.exe");
+        assert!(join.contains(&"--rotate-token".to_string()));
+        assert_eq!(join.iter().filter(|a| *a == WT_CHILD_FLAG).count(), 1);
+        assert_eq!(join.last(), Some(&WT_CHILD_FLAG.to_string()));
+
+        let new_w =
+            build_wt_new_window_args(Path::new(r"C:\xianyu-mcp.exe"), Path::new(r"C:\work"), &[]);
+        assert_eq!(&new_w[0..3], ["-w", "new", "new-tab"]);
+        assert_eq!(new_w.last(), Some(&WT_CHILD_FLAG.to_string()));
+    }
+
+    #[test]
+    fn truthy_env_parser_handles_flags() {
+        assert!(is_truthy_env(Some("1".into())));
+        assert!(is_truthy_env(Some("yes".into())));
+        assert!(!is_truthy_env(Some("0".into())));
+        assert!(!is_truthy_env(Some("false".into())));
+        assert!(!is_truthy_env(Some("  ".into())));
+        assert!(!is_truthy_env(None));
     }
 }

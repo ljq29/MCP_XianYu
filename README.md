@@ -111,28 +111,34 @@ Options:
   -V, --version                    Print version
 ```
 
-### Windows Terminal tab hand-off
+### Windows Terminal tab / window behavior
 
-On Windows, `xianyu-mcp.exe` checks **once at startup** whether a Windows
-Terminal window was already running *before* this process started:
+On Windows (for server launches: no subcommand or `serve`), startup looks at
+**real visible Windows Terminal windows** (`CASCADIA_HOSTING_WINDOW_CLASS` in
+Z-order) and identifies our own console's hosting WT window via
+`GetConsoleWindow()` + `GetWindow(GW_OWNER)` (polling until two consecutive reads
+agree to avoid pseudo-console startup timing races). If `WT_SESSION` is set but
+the own host window still cannot be identified, it safely runs in place rather
+than guessing a target:
 
-- Already inside a Windows Terminal tab (`WT_SESSION` is set), or started with
-  the internal `--inside-wt-tab` marker: runs directly in that tab, never
-  spawning another tab.
-- Not inside WT, but an existing `WindowsTerminal.exe` process predates this
-  process's start time: runs `wt -w last new-tab --title xianyu-mcp --inheritEnvironment ...`
-  to place a tab running the same exe in the most recently used WT window and
-  exits the original console. Environment overrides are inherited through WT's
-  commandline environment hand-off.
-- No Windows Terminal existed when this process started (even if WT is opened
-  later or spawned during startup): simply runs in the current console and
-  never moves itself afterwards.
-- Only server launches qualify: `--help`, `--version` and other/unknown
-  subcommands never rehost into a Windows Terminal tab.
+1. **An existing WT window other than our own exists** → activate that target
+   window and run `wt -w last new-tab` to join it as a new tab, then exit our
+   original process. If Windows default-terminal delegation had temporarily
+   opened a separate new WT window to host this exe, that temporary window closes
+   when our original process exits — no duplicate window is left behind.
+2. **No other WT window exists, but we are already inside a WT window's tab**
+   (e.g. user ran us inside an existing WT tab, or default-terminal system
+   already created a new WT window for us) → run directly in that tab without
+   creating another window or tab.
+3. **We are not in WT and no visible WT window exists** (a background
+   `WindowsTerminal.exe` process with no window does not count) → run
+   `wt -w new new-tab` to create a **new Windows Terminal window** and exit the
+   original conhost process.
 
-Set `XIANYU_MCP_NO_WT_TAB=1` to disable this hand-off. Double-clicking the exe
-when Windows Terminal is your Windows default terminal already opens it in a
-WT tab, in which case `WT_SESSION` keeps it running directly there.
+Child instances launched by us carry `--inside-wt-tab` (and `WT_SESSION`), so
+they always run directly without re-launching. `--help`/`--version` and
+non-server arguments never rehost. Set `XIANYU_MCP_NO_WT_TAB=1` to disable this
+behavior entirely.
 
 ## config.yaml
 

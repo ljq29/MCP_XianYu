@@ -1,6 +1,6 @@
 [package]
 name = "xianyu-mcp"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 description = "HTTP MCP server for Xianyu powered by ego-bridge"
 license = "MIT"
@@ -44,6 +44,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
     "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [dev-dependencies]

@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.2.6
+
+### Fixed
+
+- **Windows Terminal topology hand-off corrected**: previously we checked only
+  `WindowsTerminal.exe` process existence and `WT_SESSION`, which caused
+  self-creating tabs/windows whenever default-terminal delegation opened a new
+  window for us, or leaving us in a non-WT conhost when no WT window existed.
+  Now startup enumerates real visible top-level `CASCADIA_HOSTING_WINDOW_CLASS`
+  windows and resolves our own console's host window via `GetConsoleWindow` +
+  `GetWindow(GW_OWNER)` (polling until two consecutive reads agree, because
+  pseudo-console ownership is briefly unset right when a WT tab starts):
+  - If another pre-existing visible WT window exists, we activate that exact
+    HWND (Alt keybd event + BringWindowToTop + SetForegroundWindow) and run
+    `wt -w last new-tab` into it, then exit our original process — so a temporary
+    delegation window closes and the server runs as a tab of the existing window.
+  - If we are already inside a WT window tab and no other window exists, we run
+    right there without duplicating a window or tab. Same safe fallback if
+    `WT_SESSION` is set but our own host window cannot be identified.
+  - Otherwise (not in WT and no visible WT window exists, even if a headless
+    `WindowsTerminal.exe` background process exists), we run `wt -w new new-tab`
+    to create a new Windows Terminal window and exit the original console.
+
 ## v0.2.5
 
 ### Changed
