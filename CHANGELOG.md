@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.4
+
+### Fixed
+
+- **Cross-platform CI**: gate the Windows-only `WindowsTerminal.exe` process
+  name constant with `#[cfg(windows)]` so Linux `cargo clippy -D warnings`
+  passes. Includes the Windows Terminal tab hand-off feature (same as the
+  Windows build of v0.2.3).
+
 ## v0.2.3
 
 ### Added

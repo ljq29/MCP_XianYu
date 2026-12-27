@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 pub const WT_CHILD_FLAG: &str = "--inside-wt-tab";
 pub const WT_DISABLE_ENV: &str = "XIANYU_MCP_NO_WT_TAB";
 pub const WT_PATH_OVERRIDE_ENV: &str = "XIANYU_MCP_WT_PATH";
+#[cfg(windows)]
 const WT_PROCESS_NAME: &str = "WindowsTerminal.exe";
 const WT_SPAWN_TIMEOUT_MS: u64 = 3_000;
 
