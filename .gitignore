@@ -1,8 +1,13 @@
 node_modules/
 dist/
+release/
+build/
 .env
 data/
 *.log
 *.tmp
 .kimi-code/
 .DS_Store
+
+# Local runtime config and state (config.yaml holds a plaintext token)
+/config.yaml

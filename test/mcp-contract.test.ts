@@ -223,6 +223,24 @@ function structured(result: CallToolResult): Record<string, unknown> {
   return result.structuredContent as Record<string, unknown>;
 }
 
+test("server instructions and the send tool describe the seller communication rules", async () => {
+  const { client, server } = await connect();
+  try {
+    const instructions = client.getInstructions() ?? "";
+    assert.match(instructions, /purpose|用途/i);
+    assert.match(instructions, /验货宝/);
+
+    const { tools } = await client.listTools();
+    const send = tools.find((tool) => tool.name === "xianyu_send_chat_message");
+    assert.ok(send?.description, "send tool must have a description");
+    assert.match(send.description, /purpose|用途/i);
+    assert.match(send.description, /验货宝/);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
 test("all tools expose meaningful output schemas and the status tool is registered", async () => {
   const { client, server } = await connect();
   try {

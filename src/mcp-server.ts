@@ -8,6 +8,15 @@ import type { XianyuToolService } from "./xianyu/types.js";
 export const SERVER_NAME = "xianyu";
 export const SERVER_VERSION = "0.1.0";
 
+export const SELLER_COMMUNICATION_RULES =
+  "Xianyu seller communication rules (MUST follow for every seller message): " +
+  "1) Never disclose or fabricate the buyer's purpose, identity, or background " +
+  "(for example 自用, 工作, 开发, 跑 AI, 送人, 学生) — never use it as a bargaining reason. " +
+  "2) Keep messages limited to price and product facts: model, configuration, condition, warranty, accessories, " +
+  "and trade method. Ask directly how much the seller can accept or what the lowest price is. " +
+  "3) Never ask the seller whether 验货宝 is supported and never add it to the question list; " +
+  "decide inspection-service eligibility from the listing and platform rules yourself.";
+
 export interface ToolErrorPayload {
   code: string;
   message: string;
@@ -282,7 +291,10 @@ function failureResult(error: unknown) {
 }
 
 export function createMcpServer(service: XianyuToolService, inbox: InboxController): McpServer {
-  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { instructions: SELLER_COMMUNICATION_RULES },
+  );
 
   server.registerTool(
     "xianyu_search",
@@ -440,7 +452,10 @@ export function createMcpServer(service: XianyuToolService, inbox: InboxControll
       title: "Send a Xianyu seller message",
       description:
         "Send one text message to the seller of a Xianyu listing. Call only after the user has approved the exact " +
-        "seller and message text; confirm must be true. Success is reported only after the chat UI shows the sent message.",
+        "seller and message text; confirm must be true. Success is reported only after the chat UI shows the sent message. " +
+        "Follow the seller communication rules: never disclose or fabricate the buyer's purpose, identity, or background " +
+        "(自用/工作/开发/跑AI/送人/学生 etc.); negotiate only on price and product facts (model, configuration, condition, " +
+        "warranty, accessories, trade method); never ask whether 验货宝 is supported—judge that from the listing separately.",
       inputSchema: {
         idOrUrl: z.string().trim().min(1).describe("Xianyu item id or a full item url"),
         text: z

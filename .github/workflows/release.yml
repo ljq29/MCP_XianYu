@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (defaults to v<version from package.json>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (windows-x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:exe
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "xianyu-mcp-$env:GITHUB_REF_NAME-win-x64"
+          $dir = "dist/$name"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Copy-Item release/xianyu-mcp.exe, start-xianyu-mcp.bat, README.md, CHANGELOG.md, LICENSE $dir/
+          Compress-Archive -Path $dir -DestinationPath "dist/$name.zip" -Force
+          $sha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$sha  $name.zip" | Set-Content -Path "dist/$name.zip.sha256" -Encoding ascii
+          Get-Content "dist/$name.zip.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
+          ls -la dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            verify=(--verify-tag)
+          else
+            tag="$INPUT_TAG"
+            if [ -z "$tag" ]; then
+              version=$(node -p "require('./package.json').version")
+              tag="v${version}"
+            fi
+            verify=()
+          fi
+          # Prefer this tag's section; fall back to Unreleased or the whole top entry.
+          awk -v tag="## $tag" '$0 == tag {found=1; next} /^## / {found=0} found' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            awk '/^## Unreleased/{found=1; next} /^## /{found=0} found' CHANGELOG.md > notes.md
+          fi
+          if [ ! -s notes.md ]; then
+            echo "Release $tag" > notes.md
+          fi
+          gh release create "$tag" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "$tag" \
+            --notes-file notes.md "${verify[@]}"
