@@ -38,11 +38,18 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<(), String> {
     let mut env: HashMap<String, String> = std::env::vars().collect();
+    if let Some(cfg_path) = &cli.config {
+        env.insert(
+            "XIANYU_MCP_CONFIG".to_string(),
+            cfg_path.to_string_lossy().into_owned(),
+        );
+    }
     let serve_args = cli.effective_serve_args();
     serve_args.write_env_overrides(&mut env);
 
     let resolved = resolve_app_config(&env, serve_args.rotate_token)?;
     let config = resolved.config;
+    xianyu_mcp::logging::init_logging(&config.log_level);
 
     println!(
         "Config: {}{}",
@@ -154,7 +161,24 @@ async fn run(cli: Cli) -> Result<(), String> {
         }))
         .unwrap()
     );
+    let setup_base = format!("http://{}:{}/setup", display_host, http.port);
+    println!(
+        "Setup page: {} (open_browser: {})",
+        setup_base, config.open_browser
+    );
     println!("Keep this console private: anyone who can read the token can search Xianyu as you.");
+
+    if should_open_browser(
+        config.open_browser,
+        std::env::var("XIANYU_MCP_NO_BROWSER").ok().as_deref(),
+    ) {
+        let setup_url = format!("{setup_base}#token={}", config.xianyu_token);
+        std::thread::spawn(move || {
+            if let Err(msg) = open_in_browser(&setup_url) {
+                eprintln!("[xianyu-mcp] warning: could not open browser: {msg}");
+            }
+        });
+    }
 
     wait_for_shutdown_signal().await;
 
@@ -162,6 +186,43 @@ async fn run(cli: Cli) -> Result<(), String> {
     http.close().await;
     browser.close().await;
     Ok(())
+}
+
+fn should_open_browser(open_browser: bool, no_browser_env: Option<&str>) -> bool {
+    if let Some(v) = no_browser_env {
+        let t = v.trim();
+        if !t.is_empty() && t != "0" {
+            return false;
+        }
+    }
+    open_browser
+}
+
+fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = std::process::Command::new("rundll32");
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(unix)]
@@ -187,5 +248,19 @@ async fn wait_for_shutdown_signal() {
         _ = brk.recv() => {}
         _ = close.recv() => {}
         _ = shutdown.recv() => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_open_browser_defaults_false_and_no_browser_env_wins() {
+        assert!(!should_open_browser(false, None));
+        assert!(should_open_browser(true, None));
+        assert!(!should_open_browser(true, Some("1")));
+        assert!(!should_open_browser(true, Some("true")));
+        assert!(should_open_browser(true, Some("0")));
     }
 }

@@ -26,6 +26,7 @@ struct DynamicState {
     active: Option<ActiveClient>,
     last_error_at: Option<Instant>,
     last_error: Option<String>,
+    failure_warned: bool,
 }
 
 pub struct DynamicEgoClient {
@@ -159,6 +160,12 @@ impl DynamicEgoClient {
             );
             state.last_error_at = Some(Instant::now());
             state.last_error = Some(msg.clone());
+            if !state.failure_warned {
+                tracing::warn!(reason = %msg, "ego-bridge credentials unavailable");
+                state.failure_warned = true;
+            } else {
+                tracing::debug!(reason = %msg, "ego-bridge credentials still unavailable");
+            }
             return Err(err_msg(msg));
         }
 
@@ -184,6 +191,12 @@ impl DynamicEgoClient {
                             explicit_token: explicit_token.clone(),
                             explicit_url: explicit_url.clone(),
                         });
+                        if state.failure_warned {
+                            tracing::info!(url = %url, "reconnected to ego-bridge");
+                        } else {
+                            tracing::info!(url = %url, "connected to ego-bridge");
+                        }
+                        state.failure_warned = false;
                         state.last_error = None;
                         state.last_error_at = None;
                         return Ok(ActiveHandle {
@@ -214,6 +227,12 @@ impl DynamicEgoClient {
         );
         state.last_error_at = Some(Instant::now());
         state.last_error = Some(msg.clone());
+        if !state.failure_warned {
+            tracing::warn!(reason = %msg, "failed to connect to ego-bridge");
+            state.failure_warned = true;
+        } else {
+            tracing::debug!(reason = %msg, "ego-bridge still unreachable");
+        }
         Err(err_msg(msg))
     }
 

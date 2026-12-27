@@ -93,6 +93,7 @@ pub fn is_host_serve_args(user_args: &[String]) -> bool {
         "--ego-mcp-token",
         "--inbox-path",
         "--watch-interval-ms",
+        "--log-level",
     ];
     let mut i = 0;
     let mut seen_serve = false;
@@ -100,6 +101,16 @@ pub fn is_host_serve_args(user_args: &[String]) -> bool {
         let a = user_args[i].as_str();
         if matches!(a, "--help" | "-h" | "--version" | "-V") {
             return false;
+        }
+        if a == "--open-browser" {
+            if let Some(next) = user_args.get(i + 1) {
+                if matches!(next.as_str(), "true" | "false" | "1" | "0" | "yes" | "no") {
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
         }
         if value_opts.contains(&a) {
             i += 2;

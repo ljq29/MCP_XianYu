@@ -44,6 +44,18 @@ inbox_path: "data/xianyu-inbox.json"
 
 # Background watch interval in milliseconds (integer >= 10000).
 watch_interval_ms: 30000
+
+# Log filter level for runtime logs (written to stderr). Default: "warn" (quiet,
+# no per-request INFO spam). Values: "error", "warn", "info", "debug", "trace",
+# or tracing EnvFilter directives like "warn,xianyu_mcp=debug".
+# Priority: RUST_LOG env > --log-level / XIANYU_MCP_LOG_LEVEL > this key.
+log_level: "warn"
+
+# Open a local setup page (/setup#token=...) in your default browser once the
+# server is ready. Default: false (never auto-open a browser on startup).
+# CLI `--open-browser` / `--open-browser false` and XIANYU_MCP_OPEN_BROWSER
+# override it. XIANYU_MCP_NO_BROWSER=1 always suppresses opening a browser.
+open_browser: false
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +66,8 @@ pub struct AppConfig {
     pub ego_mcp_token: String,
     pub xianyu_inbox_path: String,
     pub xianyu_watch_interval_ms: u64,
+    pub log_level: String,
+    pub open_browser: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +84,8 @@ pub struct FileConfig {
     pub ego_mcp_token: Option<String>,
     pub inbox_path: Option<String>,
     pub watch_interval_ms: Option<u64>,
+    pub log_level: Option<String>,
+    pub open_browser: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -167,6 +183,18 @@ pub fn parse_file_config(text: &str, config_path: &Path) -> Result<FileConfig, S
         }
     }
 
+    let mut open_browser = None;
+    if let Some(value) = map.get(Value::String("open_browser".to_string())) {
+        if !value.is_null() {
+            open_browser = Some(value.as_bool().ok_or_else(|| {
+                format!(
+                    "Invalid open_browser in {}: expected a boolean",
+                    config_path.display()
+                )
+            })?);
+        }
+    }
+
     Ok(FileConfig {
         listen: file_string(&map, "listen", config_path)?,
         token: file_string(&map, "token", config_path)?,
@@ -174,6 +202,8 @@ pub fn parse_file_config(text: &str, config_path: &Path) -> Result<FileConfig, S
         ego_mcp_token: file_string(&map, "ego_mcp_token", config_path)?,
         inbox_path: file_string(&map, "inbox_path", config_path)?,
         watch_interval_ms,
+        log_level: file_string(&map, "log_level", config_path)?,
+        open_browser,
     })
 }
 
@@ -351,6 +381,26 @@ pub fn load_config(
         }
     }
 
+    let log_level = first_non_empty(&[
+        env.get("XIANYU_MCP_LOG_LEVEL").map(|s| s.as_str()),
+        file.log_level.as_deref(),
+    ])
+    .unwrap_or_else(|| "warn".to_string());
+
+    let open_browser =
+        match first_non_empty(&[env.get("XIANYU_MCP_OPEN_BROWSER").map(|s| s.as_str())]) {
+            Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => true,
+                "false" | "0" | "no" => false,
+                _ => {
+                    return Err(
+                        "Invalid XIANYU_MCP_OPEN_BROWSER value: must be true or false".to_string(),
+                    )
+                }
+            },
+            None => file.open_browser.unwrap_or(false),
+        };
+
     Ok(AppConfig {
         xianyu_listen,
         xianyu_token,
@@ -358,6 +408,8 @@ pub fn load_config(
         ego_mcp_token,
         xianyu_inbox_path: inbox_path_str,
         xianyu_watch_interval_ms: watch_interval,
+        log_level,
+        open_browser,
     })
 }
 
@@ -574,5 +626,33 @@ mod tests {
         let rotated = resolve_app_config(&rotated_env, true).unwrap();
         assert_ne!(rotated.config.xianyu_token, first.config.xianyu_token);
         assert_ne!(rotated.config.xianyu_token, "env-token");
+    }
+    #[test]
+    fn log_level_and_open_browser_defaults_and_overrides() {
+        let mut env = base_env();
+        let c = load_config(&env, &FileConfig::default(), &LoadConfigOptions::default()).unwrap();
+        assert_eq!(c.log_level, "warn");
+        assert!(!c.open_browser);
+
+        let f = FileConfig {
+            log_level: Some("info".into()),
+            open_browser: Some(true),
+            ..FileConfig::default()
+        };
+        let c2 = load_config(&env, &f, &LoadConfigOptions::default()).unwrap();
+        assert_eq!(c2.log_level, "info");
+        assert!(c2.open_browser);
+
+        env.insert("XIANYU_MCP_LOG_LEVEL".into(), "debug".into());
+        env.insert("XIANYU_MCP_OPEN_BROWSER".into(), "false".into());
+        let c3 = load_config(&env, &f, &LoadConfigOptions::default()).unwrap();
+        assert_eq!(c3.log_level, "debug");
+        assert!(!c3.open_browser);
+
+        env.insert("XIANYU_MCP_OPEN_BROWSER".into(), "abc".into());
+        assert!(load_config(&env, &f, &LoadConfigOptions::default()).is_err());
+
+        let bad_yaml = r#"open_browser: "yes""#;
+        assert!(parse_file_config(bad_yaml, Path::new("c.yaml")).is_err());
     }
 }

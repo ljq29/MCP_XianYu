@@ -178,18 +178,30 @@ impl McpServer {
                 )
             }
         };
-        match self.call_tool_inner(name, &obj).await {
+        let started = std::time::Instant::now();
+        let out = match self.call_tool_inner(name, &obj).await {
             Ok(CallOutput::Plain(value)) => {
                 if let Err(msg) = self.validate_output(name, &value) {
-                    return failure_message_result(&format!(
+                    failure_message_result(&format!(
                         "MCP error -32602: Output validation error: {msg}"
-                    ));
+                    ))
+                } else {
+                    success_result(&value)
                 }
-                success_result(&value)
             }
             Ok(CallOutput::Ready(result)) => result,
             Err(err_result) => err_result,
-        }
+        };
+        tracing::info!(
+            tool = name,
+            is_error = out
+                .get("isError")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "tool call completed"
+        );
+        out
     }
 
     async fn call_tool_inner(

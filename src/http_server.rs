@@ -206,6 +206,8 @@ pub async fn start_http_server(
 
     let app = Router::new()
         .route("/healthz", any(health_handler))
+        .route("/setup", any(setup_page_handler))
+        .route("/", any(setup_page_handler))
         .route("/mcp", any(mcp_handler))
         .fallback(not_found_handler)
         .layer(axum::extract::DefaultBodyLimit::disable())
@@ -295,6 +297,75 @@ fn empty_response(status: StatusCode) -> Response {
 
 async fn not_found_handler() -> Response {
     outer_json(StatusCode::NOT_FOUND, &json!({ "error": "not_found" }))
+}
+
+const SETUP_PAGE_HTML: &str = r#"<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xianyu-mcp setup</title>
+<style>
+body { font-family: system-ui, "Microsoft YaHei", sans-serif; max-width: 820px; margin: 40px auto; padding: 0 20px; color: #222; }
+code, pre { font-family: Consolas, monospace; background: #f5f5f5; border-radius: 4px; }
+pre { padding: 14px; overflow-x: auto; }
+a { color: #1677ff; }
+#token-warn { color: #d4380d; font-weight: 600; }
+</style>
+</head>
+<body>
+<h2>xianyu-mcp 本地服务已在运行</h2>
+<p>MCP 接入地址：<code id="mcp-url"></code></p>
+<p>健康检查：<a href="/healthz" target="_blank"><code id="health-url"></code></a>（默认每次检查会触发一次 ego-bridge 状态检查）</p>
+<div id="token-box" style="display:none">
+  <h3>MCP 客户端配置（添加到 mcpServers 下）</h3>
+  <pre id="snippet"></pre>
+</div>
+<p id="token-missing" style="display:none" class="no-style"></p>
+<script>
+(function () {
+  var origin = location.origin;
+  document.getElementById('mcp-url').textContent = origin + '/mcp';
+  document.getElementById('health-url').textContent = origin + '/healthz';
+  var hash = location.hash || '';
+  var m = /(?:^#|[&#])token=([^&]+)/.exec(hash);
+  if (m) {
+    var token = decodeURIComponent(m[1]);
+    document.getElementById('token-box').style.display = 'block';
+    var cfg = { xianyu: { type: 'http', url: origin + '/mcp', headers: { Authorization: 'Bearer ' + token } } };
+    document.getElementById('snippet').textContent = JSON.stringify(cfg, null, 2);
+  } else {
+    var p = document.getElementById('token-missing');
+    p.id = 'token-warn';
+    p.textContent = 'URL 中未携带 #token=... 参数。请查看 xianyu-mcp 控制台启动摘要中的 MCP token 和客户端配置片段。';
+    p.style.display = 'block';
+  }
+  // Remove token fragment from address bar history after reading it locally.
+  if (history.replaceState) {
+    history.replaceState(null, document.title, location.pathname + location.search);
+  }
+})();
+</script>
+</body>
+</html>"#;
+
+async fn setup_page_handler(req: Request) -> Response {
+    if req.method() != axum::http::Method::GET {
+        return json_response_with(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &json!({ "error": "method_not_allowed" }),
+            "application/json; charset=utf-8",
+            &[("allow", "GET")],
+            true,
+        );
+    }
+    let builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store");
+    builder
+        .body(axum::body::Body::from(SETUP_PAGE_HTML))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
@@ -512,7 +583,10 @@ async fn mcp_handler(State(state): State<Arc<AppState>>, req: Request) -> Respon
 }
 
 fn remove_session(state: &AppState, sid: &str) {
-    state.sessions.write().unwrap().remove(sid);
+    let removed = state.sessions.write().unwrap().remove(sid).is_some();
+    if removed {
+        tracing::debug!(session_id = %sid, "MCP session removed");
+    }
 }
 
 async fn handle_new_session_post(
@@ -541,6 +615,7 @@ async fn handle_new_session_post(
     }
 
     let sid = Uuid::new_v4().to_string();
+    tracing::info!(session_id = %sid, "MCP session created");
     let entry = Arc::new(SessionEntry::new(&sid));
     state
         .sessions
@@ -895,6 +970,8 @@ mod tests {
             ego_mcp_token: "unused".into(),
             xianyu_inbox_path: inbox_path.to_string_lossy().into_owned(),
             xianyu_watch_interval_ms: 30_000,
+            log_level: "warn".into(),
+            open_browser: false,
         };
         let free_port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -1136,6 +1213,46 @@ mod tests {
             .send()
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn setup_page_serves_html_without_embedding_token() {
+        let token = "xy_unit_test_token_do_not_use";
+        let (handle, _dir, _) = spawn_server(
+            Arc::new(MockService { fail_health: false }),
+            HttpServerOptions::default(),
+            false,
+        )
+        .await;
+        let c = client();
+        for path in ["/setup", "/"] {
+            let r = c
+                .get(format!("{}{}", handle.url, path))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            assert!(r
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("text/html"));
+            let body = r.text().await.unwrap();
+            assert!(body.contains("location.hash"));
+            assert!(
+                !body.contains(token),
+                "page HTML must never embed server token"
+            );
+        }
+        let post = c
+            .post(format!("{}/setup", handle.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post.status(), 405);
+        handle.close().await;
     }
 
     #[tokio::test]

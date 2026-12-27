@@ -56,6 +56,20 @@ pub struct ServeArgs {
     #[arg(long, env = "XIANYU_WATCH_INTERVAL_MS")]
     pub watch_interval_ms: Option<String>,
 
+    /// Log level filter (warn default; e.g. warn, info, debug). RUST_LOG env overrides it.
+    #[arg(long = "log-level", env = "XIANYU_MCP_LOG_LEVEL")]
+    pub log_level: Option<String>,
+
+    /// Open the local setup page in the default browser when ready (default false).
+    #[arg(
+        long = "open-browser",
+        env = "XIANYU_MCP_OPEN_BROWSER",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true"
+    )]
+    pub open_browser: Option<bool>,
+
     /// Generate a new MCP bearer token and write it back to config.yaml.
     #[arg(long = "rotate-token", visible_aliases = ["new-token", "rotate"])]
     pub rotate_token: bool,
@@ -73,6 +87,12 @@ impl ServeArgs {
             ego_mcp_token: pick(&self.ego_mcp_token, &sub.ego_mcp_token),
             inbox_path: pick(&self.inbox_path, &sub.inbox_path),
             watch_interval_ms: pick(&self.watch_interval_ms, &sub.watch_interval_ms),
+            log_level: pick(&self.log_level, &sub.log_level),
+            open_browser: if sub.open_browser.is_some() {
+                sub.open_browser
+            } else {
+                self.open_browser
+            },
             rotate_token: self.rotate_token || sub.rotate_token,
         }
     }
@@ -85,11 +105,15 @@ impl ServeArgs {
             ("EGO_MCP_TOKEN", &self.ego_mcp_token),
             ("XIANYU_INBOX_PATH", &self.inbox_path),
             ("XIANYU_WATCH_INTERVAL_MS", &self.watch_interval_ms),
+            ("XIANYU_MCP_LOG_LEVEL", &self.log_level),
         ];
         for (key, val) in pairs {
             if let Some(v) = val {
                 env.insert(key.to_string(), v.clone());
             }
+        }
+        if let Some(b) = self.open_browser {
+            env.insert("XIANYU_MCP_OPEN_BROWSER".to_string(), b.to_string());
         }
     }
 }
@@ -167,5 +191,20 @@ mod tests {
             c.effective_serve_args().listen.as_deref(),
             Some("127.0.0.1:2222")
         );
+    }
+    #[test]
+    fn open_browser_and_log_level_flags_work() {
+        let a =
+            Cli::try_parse_from(["xianyu-mcp", "--open-browser", "--log-level", "info"]).unwrap();
+        assert_eq!(a.effective_serve_args().open_browser, Some(true));
+        assert_eq!(a.effective_serve_args().log_level.as_deref(), Some("info"));
+
+        let b = Cli::try_parse_from(["xianyu-mcp", "serve", "--open-browser", "false"]).unwrap();
+        assert_eq!(b.effective_serve_args().open_browser, Some(false));
+        assert_eq!(b.effective_serve_args().log_level, None);
+
+        let c = Cli::try_parse_from(["xianyu-mcp"]).unwrap();
+        assert_eq!(c.effective_serve_args().open_browser, None);
+        assert_eq!(c.effective_serve_args().log_level, None);
     }
 }

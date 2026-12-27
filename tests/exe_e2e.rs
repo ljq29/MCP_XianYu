@@ -459,6 +459,53 @@ async fn compiled_exe_serves_health_and_mcp_end_to_end_against_mock_ego() {
     ego_server.abort();
 }
 
+#[tokio::test]
+async fn exe_config_flag_controls_config_file_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_path = dir.path().join("nested").join("custom.yaml");
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xianyu-mcp"))
+        .kill_on_drop(true)
+        .arg("--config")
+        .arg(&cfg_path)
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg("--log-level")
+        .arg("warn")
+        .arg("--open-browser")
+        .arg("false")
+        .env("XIANYU_MCP_NO_WT_TAB", "1")
+        .env("EGO_MCP_URL", "http://127.0.0.1:1/mcp")
+        .env_remove("EGO_MCP_TOKEN")
+        .env("XIANYU_INBOX_PATH", dir.path().join("inbox.json"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let base = format!("http://127.0.0.1:{port}");
+    let mut ok = false;
+    for _ in 0..80 {
+        if let Ok(r) = reqwest::get(format!("{base}/healthz")).await {
+            if r.status() == 503 || r.status() == 200 {
+                ok = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ok, "server did not start with --config target");
+    assert!(
+        cfg_path.exists(),
+        "--config path must receive generated config.yaml"
+    );
+    let text = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(text.contains("open_browser: false") && text.contains("log_level"));
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 fn regex_lite_find_token(yaml: &str) -> Option<String> {
     for line in yaml.lines() {
         let trimmed = line.trim();

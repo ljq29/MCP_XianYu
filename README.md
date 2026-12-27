@@ -107,6 +107,8 @@ Options:
       --inbox-path <PATH>          Inbox JSON path (env XIANYU_INBOX_PATH)
       --watch-interval-ms <MS>     Watch interval >= 10000 (env XIANYU_WATCH_INTERVAL_MS)
       --rotate-token               Alias: --new-token, --rotate; regenerate MCP token
+      --log-level <LEVEL>          Log level/filter, default warn (RUST_LOG env overrides)
+      --open-browser [<BOOL>]      Open /setup#token=... once ready; bare flag means true (default false)
   -h, --help                       Print help
   -V, --version                    Print version
 ```
@@ -154,6 +156,8 @@ Everything the server needs lives in `config.yaml` next to the executable
 | `ego_mcp_token` | `EGO_MCP_TOKEN` | auto-discovered | Optional; leave empty to auto-discover & follow rotated tokens. Edits apply live without restart |
 | `inbox_path` | `XIANYU_INBOX_PATH` | `data/xianyu-inbox.json` | Relative paths resolve against the config file's directory |
 | `watch_interval_ms` | `XIANYU_WATCH_INTERVAL_MS` | `30000` | Integer >= 10000 |
+| `log_level` | `XIANYU_MCP_LOG_LEVEL`（`RUST_LOG` 也生效且最高优先） | `"warn"` | tracing `EnvFilter` 字符串，如 `warn`、`info`、`debug` 或 `warn,xianyu_mcp=debug`；日志写 stderr，启动摘要写 stdout |
+| `open_browser` | `XIANYU_MCP_OPEN_BROWSER`（`XIANYU_MCP_NO_BROWSER=1` 可强制关闭） | `false` | 默认不自动打开浏览器；设为 `true` 或服务就绪后自动打开本地 `/setup#token=...` 页面 |
 
 `token` is stored in **plaintext** in `config.yaml`. Keep the folder private,
 and rotate it if it leaks:

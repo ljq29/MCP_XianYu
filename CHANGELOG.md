@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.7
+
+### Added
+
+- **Configurable log level (`log_level`)**: runtime logs use `tracing` +
+  `tracing-subscriber` (`EnvFilter`, like ego-bridge's `init_tracing`) written to
+  stderr so stdout's startup JSON stays clean. Default is `"warn"` (quiet — no
+  INFO spam). Priority: `RUST_LOG` env > `--log-level` / `XIANYU_MCP_LOG_LEVEL` >
+  `config.yaml` `log_level` > `"warn"`. Supports directives like `warn` or
+  `info,xianyu_mcp=debug`. Reconnect failures emit one `warn` when entering the
+  failed state and `debug` on repeated retries so `warn` never floods.
+- **`open_browser` option (default `false`)**: matching ego-bridge's `open_browser`,
+  disabled by default so startup never pops a browser. Set `open_browser: true`
+  in `config.yaml`, `--open-browser` (or `--open-browser false`), or
+  `XIANYU_MCP_OPEN_BROWSER` to open a local setup page `/setup#token=...` once the
+  server is ready (`XIANYU_MCP_NO_BROWSER=1` always suppresses it). The `/setup`
+  page is public static HTML without any embedded token; the fragment token is
+  read locally by page JavaScript to render the `mcpServers` config snippet and
+  then cleared from the address bar. Also reachable at `/` for manual viewing.
+
 ## v0.2.6
 
 ### Fixed
