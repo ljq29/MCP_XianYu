@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.2
+
+### Fixed
+
+- **Truly standalone Windows exe**: link the MSVC C runtime statically
+  (`crt-static`) so `xianyu-mcp.exe` runs on machines without the Visual C++
+  Redistributable installed (`VCRUNTIME140.dll was not found` error fixed).
+
 ## v0.2.1
 
 ### Changed

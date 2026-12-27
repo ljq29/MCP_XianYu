@@ -46,8 +46,9 @@ Tools:
 
 Download the single `xianyu-mcp.exe` file from
 [github.com/ljq29/MCP_XianYu/releases](https://github.com/ljq29/MCP_XianYu/releases)
-and put it in any folder. Only this one file is needed — no zip extraction and
-no Node.js installation required. (You can also grab the zip bundle, which
+and put it in any folder. Only this one file is needed — no zip extraction, no
+Node.js installation and no Visual C++ Redistributable required (the MSVC C
+runtime is linked statically). (You can also grab the zip bundle, which
 includes `start-xianyu-mcp.bat` and docs.)
 
 On first run `xianyu-mcp.exe` automatically creates `config.yaml` next to
