@@ -171,7 +171,7 @@ jobs:
 
   release:
     name: create GitHub Release with exe, Linux binary, zip and wheels
-    needs: [build-windows, build-linux]
+    needs: [prepare, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
