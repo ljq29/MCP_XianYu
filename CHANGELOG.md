@@ -1,5 +1,82 @@
 # Changelog
 
+## v0.3.0
+
+### Added
+
+- **`stdio` run mode (`xianyu-mcp stdio`)**: the same native binary now serves
+  both Streamable HTTP MCP (default / `serve`) and newline-delimited JSON-RPC
+  MCP over stdin/stdout (`stdio`). In stdio mode stdout carries only protocol
+  frames (logs and status go to stderr); stdin EOF exits cleanly (`0`).
+- **Linux prebuilt binary on Releases**: every release builds and attaches
+  `xianyu-mcp-linux-x64` (musl static binary for HTTP `serve` or `stdio`,
+  working on glibc and musl Linux distributions) with `.sha256`.
+- **Native-binary wheels on every release**: each release builds and attaches
+  Windows and Linux wheel packages containing the native binary, and deploys
+  a GitHub Pages PEP 503 index (`https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/`)
+  so `uvx` can resolve version wildcards and exact pins. Wheels are invoked
+  with `--no-index` so they never touch PyPI.
+
+### How to run with uvx
+
+Pin an exact wheel URL (fastest cached startup, immutable URL):
+
+```bash
+# Windows (stdio)
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-win_amd64.whl xianyu-mcp stdio
+# Linux (stdio; wheel bundles the musl static binary)
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp stdio
+# Linux HTTP server
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp serve --listen 0.0.0.0:8788
+```
+
+Or use the GitHub Pages index (supports PEP 440 wildcard `==0.3.*` or exact `==`):
+
+```bash
+# Latest within the 0.3.x series
+uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.*" xianyu-mcp stdio
+# Exact pinned version via the index
+uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.0" xianyu-mcp stdio
+```
+
+MCP client stdio config using `uvx` (Windows uses `uvx.exe` directly, no `cmd /c` needed):
+
+```json
+{
+  "mcpServers": {
+    "xianyu": {
+      "command": "uvx",
+      "args": [
+        "--no-index",
+        "--find-links",
+        "https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/",
+        "--from",
+        "xianyu-mcp==0.3.0",
+        "xianyu-mcp",
+        "stdio"
+      ],
+      "env": {
+        "EGO_MCP_URL": "http://127.0.0.1:8787/mcp",
+        "EGO_MCP_TOKEN": "<your-ego-bridge-execute-token>"
+      }
+    }
+  }
+}
+```
+
+### stdio configuration behavior
+
+- By default `stdio` **never reads, creates or writes `config.yaml`** and never
+  generates/checks an HTTP bearer token. Only when `--config <path>` or
+  `XIANYU_MCP_CONFIG` is explicitly provided is that file read (never written).
+- `EGO_MCP_URL` / `EGO_MCP_TOKEN` come from env or CLI flags; an empty
+  `EGO_MCP_TOKEN` falls back to read-only local auto-discovery.
+- Inbox is **in-memory by default** (zero disk files) unless `XIANYU_INBOX_PATH`
+  is set, which enables normal file persistence.
+- If ego-bridge credentials are missing or bridge is down, stdio `initialize`
+  and `tools/list` still succeed and tool calls return structured `isError`
+  results with actionable messages instead of killing the process.
+
 ## v0.2.7
 
 ### Added

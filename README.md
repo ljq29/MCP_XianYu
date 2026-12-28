@@ -142,6 +142,66 @@ they always run directly without re-launching. `--help`/`--version` and
 non-server arguments never rehost. Set `XIANYU_MCP_NO_WT_TAB=1` to disable this
 behavior entirely.
 
+## Run with uvx (auto-download & cache, no manual install)
+
+Every release publishes platform wheels containing the native binary plus a
+GitHub Pages package index. Always pass `--no-index` so `uv` only uses our files
+and never queries the unrelated `xianyu-mcp` package on PyPI.
+
+- **Pinned wheel URL** (immutable URL, fastest cached startup):
+
+```bash
+# Windows stdio
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-win_amd64.whl xianyu-mcp stdio
+# Linux stdio (contains musl static binary)
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp stdio
+# Linux HTTP server (bind 0.0.0.0 when connecting from another host/container)
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp serve --listen 0.0.0.0:8788
+```
+
+- **GitHub Pages index** (supports PEP 440 wildcard `==0.3.*` to track newest `0.3.x`):
+
+```bash
+uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.*" xianyu-mcp stdio
+```
+
+MCP client stdio config using `uvx` (on Windows `uvx` is a native `.exe`, so
+`"command": "uvx"` works directly without `cmd /c`):
+
+```json
+{
+  "mcpServers": {
+    "xianyu": {
+      "command": "uvx",
+      "args": [
+        "--no-index",
+        "--find-links",
+        "https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/",
+        "--from",
+        "xianyu-mcp==0.3.0",
+        "xianyu-mcp",
+        "stdio"
+      ],
+      "env": {
+        "EGO_MCP_URL": "http://127.0.0.1:8787/mcp",
+        "EGO_MCP_TOKEN": "<your-ego-bridge-execute-token>"
+      }
+    }
+  }
+}
+```
+
+### `stdio` mode configuration rules
+
+| Aspect | `serve` / default HTTP mode | `stdio` mode (`xianyu-mcp stdio`) |
+| --- | --- | --- |
+| `config.yaml` | Read/write next to exe by default | **Never** read/written unless `--config` or `XIANYU_MCP_CONFIG` is explicitly set (then read-only) |
+| HTTP bearer `token` | Auto-generated & persisted | Not used / not generated / not required |
+| `EGO_MCP_TOKEN` | CLI/env > config > auto-discovery | CLI/env > (explicit `--config` file) > read-only auto-discovery |
+| Inbox persistence | File at `inbox_path` | In-memory by default; set `XIANYU_INBOX_PATH` to persist |
+| Missing ego credentials | Stays running, `/healthz` 503, reconnects | `initialize` & `tools/list` succeed; tool calls return `isError` with reason |
+| stdout | Startup summary text + JSON | **Only** newline-delimited JSON-RPC frames (logs go to stderr) |
+
 ## config.yaml
 
 Everything the server needs lives in `config.yaml` next to the executable
@@ -198,10 +258,12 @@ cargo run
 ## Releases
 
 Pushing a `v*` tag (or running the Release workflow manually) runs formatting,
-Clippy and tests, builds the exe on `windows-latest`, publishes standalone
-`xianyu-mcp.exe` + `xianyu-mcp.exe.sha256` and a
-`xianyu-mcp-<tag>-win-x64.zip` bundle (with launcher, docs and `.sha256`), with
-notes from `CHANGELOG.md`. CI runs
+Clippy and tests, builds Windows `xianyu-mcp.exe` (+ `.sha256` and zip bundle)
+and Linux musl static `xianyu-mcp-linux-x64` (+ `.sha256`, tested in Alpine),
+builds and verifies `uvx` wheel packages for both platforms before publishing
+them to the GitHub Release, and deploys a PEP 503 simple index to GitHub Pages
+(`https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/`). Release notes come
+from `CHANGELOG.md` and include copy-paste `uvx` commands. CI runs
 formatting, Clippy, tests on Ubuntu and Windows and builds the release exe on
 Windows for every push to `main` and every pull request.
 

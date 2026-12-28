@@ -642,6 +642,7 @@ mod tests {
     #[test]
     fn non_server_and_meta_invocations_never_rehost() {
         for args in [
+            vec!["stdio"],
             vec!["token", "list"],
             vec!["unknown"],
             vec!["--help"],

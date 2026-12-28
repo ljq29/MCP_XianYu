@@ -28,6 +28,8 @@ pub struct Cli {
 pub enum Commands {
     /// Start the HTTP MCP server (same as running with no subcommand).
     Serve(ServeArgs),
+    /// Run as a stdio MCP server (JSON-RPC lines over stdin/stdout; no config.yaml by default).
+    Stdio(ServeArgs),
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -122,7 +124,7 @@ impl Cli {
     pub fn effective_serve_args(&self) -> ServeArgs {
         match &self.command {
             None => self.serve_args.clone(),
-            Some(Commands::Serve(sub)) => self.serve_args.merge(sub),
+            Some(Commands::Serve(sub)) | Some(Commands::Stdio(sub)) => self.serve_args.merge(sub),
         }
     }
 }

@@ -56,6 +56,32 @@ log_level: "warn"
 # CLI `--open-browser` / `--open-browser false` and XIANYU_MCP_OPEN_BROWSER
 # override it. XIANYU_MCP_NO_BROWSER=1 always suppresses opening a browser.
 open_browser: false
+
+# ===================== uvx 一行自动下载运行（每次发版发布 wheel） =====================
+# 每次 Release 都会发布内嵌原生二进制的 wheel（并同步生成 GitHub Pages 索引），
+# 通过 --no-index 确保只使用官方 GitHub 资产，绝不访问 PyPI 上的同名包。
+#
+# 1) 直接 wheel URL 方式（锁定当前版本，命中 uv 缓存后最快最稳，不支持 * 通配）：
+#    Windows stdio（在 Windows 客户端可直接用 command="uvx"）:
+#    uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/{{TAG}}/xianyu_mcp-{{VERSION}}-py3-none-win_amd64.whl xianyu-mcp stdio
+#    Linux stdio（内含 musl 静态二进制，glibc/musl Linux 都能跑）:
+#    uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/{{TAG}}/xianyu_mcp-{{VERSION}}-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp stdio
+#
+# 2) GitHub Pages 索引方式（支持 PEP 440 版本通配 =={{MAJOR_MINOR}}.* 自动跟最新小版本）：
+#    uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp=={{MAJOR_MINOR}}.*" xianyu-mcp stdio
+#    （锁死精确版就把 --from 改成 "xianyu-mcp=={{VERSION}}"；跑 HTTP 服务把最后的 stdio 换成 serve）
+#
+# 3) MCP 客户端 stdio 配置示例（token 建议放 env；stdio 默认不使用本 config.yaml）：
+#    {
+#      "mcpServers": {
+#        "xianyu": {
+#          "command": "uvx",
+#          "args": ["--no-index", "--find-links", "https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/", "--from", "xianyu-mcp=={{MAJOR_MINOR}}.*", "xianyu-mcp", "stdio"],
+#          "env": { "EGO_MCP_URL": "http://127.0.0.1:8787/mcp", "EGO_MCP_TOKEN": "<按需填写-ego-token>" }
+#        }
+#      }
+#    }
+# =================================================================================
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +173,18 @@ fn file_string(mapping: &Mapping, key: &str, config_path: &Path) -> Result<Optio
     } else {
         Some(trimmed.to_string())
     })
+}
+
+pub fn render_config_template() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let major_minor = version
+        .rsplit_once('.')
+        .map(|(mm, _)| mm)
+        .unwrap_or(version);
+    CONFIG_TEMPLATE
+        .replace("{{TAG}}", &format!("v{version}"))
+        .replace("{{VERSION}}", version)
+        .replace("{{MAJOR_MINOR}}", major_minor)
 }
 
 pub fn parse_file_config(text: &str, config_path: &Path) -> Result<FileConfig, String> {
@@ -287,7 +325,7 @@ fn write_token_to_config(
     use std::str::FromStr;
     let doc = match yaml_edit::Document::from_str(current_text) {
         Ok(d) if d.as_mapping().is_some() => d,
-        _ => yaml_edit::Document::from_str(CONFIG_TEMPLATE).map_err(|e| e.to_string())?,
+        _ => yaml_edit::Document::from_str(&render_config_template()).map_err(|e| e.to_string())?,
     };
     if let Some(mapping) = doc.as_mapping() {
         mapping.set("token", token);
@@ -301,9 +339,10 @@ fn load_or_create_config_file(config_path: &Path) -> Result<(String, FileConfig,
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        write_file_0600(config_path, CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
+        let rendered = render_config_template();
+        write_file_0600(config_path, &rendered).map_err(|e| e.to_string())?;
         created = true;
-        CONFIG_TEMPLATE.to_string()
+        rendered
     } else {
         fs::read_to_string(config_path).map_err(|e| e.to_string())?
     };
@@ -411,6 +450,59 @@ pub fn load_config(
         log_level,
         open_browser,
     })
+}
+
+/// Resolve configuration for stdio mode WITHOUT creating or writing a config.yaml.
+/// When explicit_config_path is Some (user passed --config or XIANYU_MCP_CONFIG), the file
+/// is read-only loaded as defaults below CLI/env values; when None, no config file is read.
+/// Returns (config, inbox_in_memory). Bearer token for HTTP is not used in stdio.
+pub fn resolve_stdio_config(
+    env: &HashMap<String, String>,
+    explicit_config_path: Option<&Path>,
+) -> Result<(AppConfig, bool), String> {
+    let (file_cfg, base_dir, file_inbox_explicit) = match explicit_config_path {
+        Some(path) => {
+            let text = fs::read_to_string(path).map_err(|e| {
+                format!(
+                    "Failed to read explicitly specified config {}: {e}",
+                    path.display()
+                )
+            })?;
+            let parsed = if text.trim().is_empty() {
+                FileConfig::default()
+            } else {
+                parse_file_config(&text, path)?
+            };
+            let explicit_inbox = parsed.inbox_path.is_some();
+            let base = path.parent().map(|p| p.to_path_buf());
+            (parsed, base, explicit_inbox)
+        }
+        None => (FileConfig::default(), None, false),
+    };
+
+    let mut env_load = env.clone();
+    let has_env_token =
+        first_non_empty(&[env_load.get("XIANYU_MCP_TOKEN").map(|s| s.as_str())]).is_some();
+    if !has_env_token {
+        env_load.insert(
+            "XIANYU_MCP_TOKEN".to_string(),
+            "stdio-no-bearer-token".to_string(),
+        );
+    }
+    let mut config = load_config(
+        &env_load,
+        &file_cfg,
+        &LoadConfigOptions {
+            base_dir,
+            config_path: explicit_config_path.map(|p| p.to_path_buf()),
+        },
+    )?;
+    config.xianyu_token.clear();
+
+    let env_inbox_explicit =
+        first_non_empty(&[env.get("XIANYU_INBOX_PATH").map(|s| s.as_str())]).is_some();
+    let in_memory = !(env_inbox_explicit || file_inbox_explicit);
+    Ok((config, in_memory))
 }
 
 pub fn resolve_app_config(
@@ -654,5 +746,42 @@ mod tests {
 
         let bad_yaml = r#"open_browser: "yes""#;
         assert!(parse_file_config(bad_yaml, Path::new("c.yaml")).is_err());
+    }
+    #[test]
+    fn stdio_config_never_writes_file_and_uses_memory_inbox_by_default() {
+        let dir = tempdir().unwrap();
+        let env = HashMap::from([
+            ("EGO_MCP_TOKEN".into(), "env-ego".into()),
+            ("XIANYU_MCP_TOKEN".into(), "should-be-cleared".into()),
+        ]);
+        let (cfg, in_memory) = resolve_stdio_config(&env, None).unwrap();
+        assert_eq!(cfg.ego_mcp_token, "env-ego");
+        assert!(cfg.xianyu_token.is_empty());
+        assert!(in_memory);
+        assert!(!dir.path().join("config.yaml").exists());
+
+        let explicit = dir.path().join("given.yaml");
+        fs::write(
+            &explicit,
+            "ego_mcp_token: \"file-ego\"\ninbox_path: \"custom.json\"\n",
+        )
+        .unwrap();
+        let (cfg2, in_mem2) = resolve_stdio_config(&HashMap::new(), Some(&explicit)).unwrap();
+        assert_eq!(cfg2.ego_mcp_token, "file-ego");
+        assert!(!in_mem2);
+        let text_after = fs::read_to_string(&explicit).unwrap();
+        assert!(
+            !text_after.contains("should-be-cleared"),
+            "explicit config never rewritten"
+        );
+    }
+    #[test]
+    fn rendered_template_has_uvx_commands_and_parses_cleanly() {
+        let rendered = render_config_template();
+        assert!(rendered.contains("uvx --no-index"));
+        assert!(!rendered.contains("{{"));
+        let cfg = parse_file_config(&rendered, Path::new("config.yaml")).unwrap();
+        assert_eq!(cfg.log_level.as_deref(), Some("warn"));
+        assert_eq!(cfg.open_browser, Some(false));
     }
 }

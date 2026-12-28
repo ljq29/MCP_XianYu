@@ -5,6 +5,7 @@ pub mod error;
 pub mod http_server;
 pub mod logging;
 pub mod mcp;
+pub mod stdio;
 pub mod time;
 pub mod wt_tab;
 pub mod xianyu;

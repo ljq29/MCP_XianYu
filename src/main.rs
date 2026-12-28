@@ -1,13 +1,15 @@
 use clap::Parser;
 use serde_json::json;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
-use xianyu_mcp::cli::Cli;
-use xianyu_mcp::config::{parse_listen_address, resolve_app_config};
+use xianyu_mcp::cli::{Cli, Commands};
+use xianyu_mcp::config::{parse_listen_address, resolve_app_config, resolve_stdio_config};
 use xianyu_mcp::ego::browser::BrowserSession;
 use xianyu_mcp::ego::client::NodejsCaller;
 use xianyu_mcp::ego::dynamic_client::DynamicEgoClient;
 use xianyu_mcp::http_server::{start_http_server, HttpServerOptions};
+use xianyu_mcp::mcp::McpServer;
 use xianyu_mcp::xianyu::inbox::{InboxController, InboxOptions, ReadChatFn};
 use xianyu_mcp::xianyu::service::XianyuService;
 use xianyu_mcp::xianyu::types::{ChatInput, ChatReadOptions};
@@ -25,6 +27,14 @@ async fn main() {
             std::process::exit(code);
         }
     };
+
+    if matches!(cli.command, Some(Commands::Stdio(_))) {
+        if let Err(err) = run_stdio_mode(cli).await {
+            eprintln!("[xianyu-mcp] stdio error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if xianyu_mcp::wt_tab::maybe_rehost_into_wt(&raw_args) {
         return;
@@ -249,6 +259,79 @@ async fn wait_for_shutdown_signal() {
         _ = close.recv() => {}
         _ = shutdown.recv() => {}
     }
+}
+
+async fn run_stdio_mode(cli: Cli) -> Result<(), String> {
+    let mut env: HashMap<String, String> = std::env::vars().collect();
+    if let Some(cfg_path) = &cli.config {
+        env.insert(
+            "XIANYU_MCP_CONFIG".to_string(),
+            cfg_path.to_string_lossy().into_owned(),
+        );
+    }
+    let serve_args = cli.effective_serve_args();
+    serve_args.write_env_overrides(&mut env);
+
+    let use_config_file = cli.config.is_some();
+    let (config, in_memory) = resolve_stdio_config(&env, cli.config.as_deref())?;
+    xianyu_mcp::logging::init_logging(&config.log_level);
+
+    let display_cfg_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("config.yaml"));
+    let dynamic = Arc::new(DynamicEgoClient::new_with_options(
+        display_cfg_path,
+        env,
+        use_config_file,
+    ));
+    let caller: Arc<dyn NodejsCaller> = dynamic.clone();
+    let browser = Arc::new(BrowserSession::new(caller));
+    let service = Arc::new(XianyuService::new(browser.clone()));
+    let service_for_chat = service.clone();
+
+    let read_chat: ReadChatFn = Arc::new(move |item_id, conversation_id| {
+        let svc = service_for_chat.clone();
+        Box::pin(async move {
+            svc.get_chat_inner(
+                ChatInput {
+                    id_or_url: item_id,
+                    limit: Some(50),
+                },
+                ChatReadOptions {
+                    page_label: Some("p4".to_string()),
+                    conversation_id,
+                },
+            )
+            .await
+        })
+    });
+
+    let inbox_target = if in_memory {
+        PathBuf::from("in-memory-inbox")
+    } else {
+        PathBuf::from(&config.xianyu_inbox_path)
+    };
+    let mut inbox_options = InboxOptions::new(inbox_target, read_chat);
+    inbox_options.poll_interval_ms = config.xianyu_watch_interval_ms;
+    inbox_options.in_memory = in_memory;
+    let inbox = InboxController::new(inbox_options);
+    inbox.start().await;
+
+    let tool_service: Arc<dyn xianyu_mcp::xianyu::types::XianyuToolService> = service;
+    let mcp = McpServer::new(tool_service, inbox.clone());
+
+    eprintln!(
+        "[xianyu-mcp] stdio ready (config file: {}; inbox: {}; ego token: explicit or auto-discover)",
+        if use_config_file { "read-only explicit" } else { "none" },
+        if in_memory {
+            "in-memory".to_string()
+        } else {
+            config.xianyu_inbox_path.clone()
+        }
+    );
+
+    xianyu_mcp::stdio::run_stdio(mcp, inbox, browser).await
 }
 
 #[cfg(test)]

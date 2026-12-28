@@ -38,6 +38,7 @@ pub struct InboxOptions {
     pub max_watched: usize,
     pub max_messages: usize,
     pub now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
+    pub in_memory: bool,
 }
 
 impl InboxOptions {
@@ -49,6 +50,7 @@ impl InboxOptions {
             max_watched: 10,
             max_messages: DEFAULT_MAX_MESSAGES,
             now: None,
+            in_memory: false,
         }
     }
 }
@@ -694,6 +696,7 @@ pub struct InboxController {
     max_watched: usize,
     max_messages: usize,
     now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
+    in_memory: bool,
     state: Mutex<ControllerState>,
     load_lock: Mutex<()>,
     save_lock: Mutex<()>,
@@ -717,6 +720,7 @@ impl InboxController {
             max_watched: options.max_watched,
             max_messages: options.max_messages.max(1),
             now: options.now,
+            in_memory: options.in_memory,
             state: Mutex::new(ControllerState {
                 data: None,
                 load_error: None,
@@ -1095,7 +1099,11 @@ impl InboxController {
                 return Err(XianyuError::generic(message.clone()));
             }
         }
-        let result = load_inbox_file(&self.store_path).await;
+        let result = if self.in_memory {
+            Ok(empty_inbox())
+        } else {
+            load_inbox_file(&self.store_path).await
+        };
         let mut state = self.state.lock().await;
         match result {
             Ok(mut data) => {
@@ -1111,6 +1119,9 @@ impl InboxController {
     }
 
     async fn persist(&self) -> XResult<()> {
+        if self.in_memory {
+            return Ok(());
+        }
         let _guard = self.save_lock.lock().await;
         let snapshot = {
             let state = self.state.lock().await;

@@ -15,21 +15,19 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: build (windows-x64)
-    runs-on: windows-latest
+  prepare:
+    name: resolve release tag and version
+    runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.resolve_tag.outputs.tag }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
       - name: Resolve release tag
-        id: resolve_tag
+        id: resolve
         shell: bash
         run: |
+          set -euo pipefail
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
           else
@@ -39,17 +37,49 @@ jobs:
               tag="v${version}"
             fi
           fi
+          version="${tag#v}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$tag version=$version"
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
+
+  build-windows:
+    name: build (windows-x64 exe + wheel)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-win
+      - run: python scripts/build_wheels.py --self-test
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all-targets
-      - run: cargo build --release
-      - name: Package
+      - run: cargo build --release --locked
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Build and verify Windows wheel with uvx
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_wheels.py \
+            --binary target/release/xianyu-mcp.exe \
+            --platform windows-x64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --outdir dist-wheels
+          WHL=$(ls dist-wheels/*.whl | head -n 1)
+          python scripts/verify_wheel_uv.py "$WHL" --expect-version "${{ needs.prepare.outputs.version }}"
+      - name: Package Windows assets
         shell: pwsh
         run: |
-          $tag = "${{ steps.resolve_tag.outputs.tag }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
           $name = "xianyu-mcp-$tag-win-x64"
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -60,7 +90,8 @@ jobs:
           "$exeSha  xianyu-mcp.exe" | Set-Content -Path "dist/xianyu-mcp.exe.sha256" -Encoding ascii
           $zipSha = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$zipSha  $name.zip" | Set-Content -Path "dist/$name.zip.sha256" -Encoding ascii
-          Get-Content "dist/xianyu-mcp.exe.sha256", "dist/$name.zip.sha256"
+          Copy-Item dist-wheels/*.whl dist/ -Force
+          Get-ChildItem dist | Select-Object Name, Length
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
@@ -68,9 +99,67 @@ jobs:
             dist/*.exe
             dist/*.zip
             dist/*.sha256
+            dist/*.whl
+
+  build-linux:
+    name: build (linux-x64 musl binary + wheel)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-musl
+      - name: Install musl-tools and uv
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: astral-sh/setup-uv@v6
+      - run: python scripts/build_wheels.py --self-test
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all-targets
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Verify static binary on Ubuntu and Alpine (musl)
+        run: |
+          set -euo pipefail
+          BIN="target/x86_64-unknown-linux-musl/release/xianyu-mcp"
+          ./$BIN --version | grep "xianyu-mcp ${{ needs.prepare.outputs.version }}"
+          file "$BIN"
+          ldd "$BIN" 2>&1 | grep -q "not a dynamic executable" || file "$BIN" | grep -q "statically linked"
+          docker run --rm -v "$PWD/$BIN:/xianyu-mcp:ro" alpine:3.20 /xianyu-mcp --version
+      - name: Build and verify Linux wheel with uvx (stdio handshake + EOF)
+        run: |
+          set -euo pipefail
+          python3 scripts/build_wheels.py \
+            --binary target/x86_64-unknown-linux-musl/release/xianyu-mcp \
+            --platform linux-x64 \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --outdir dist-wheels
+          WHL=$(ls dist-wheels/*.whl | head -n 1)
+          python3 scripts/verify_wheel_uv.py "$WHL" --expect-version "${{ needs.prepare.outputs.version }}"
+      - name: Package Linux assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/xianyu-mcp dist/xianyu-mcp-linux-x64
+          chmod 0755 dist/xianyu-mcp-linux-x64
+          printf '%s  %s\n' "$(sha256sum dist/xianyu-mcp-linux-x64 | awk '{print $1}')" "xianyu-mcp-linux-x64" > dist/xianyu-mcp-linux-x64.sha256
+          cp dist-wheels/*.whl dist/
+          cat dist/xianyu-mcp-linux-x64.sha256
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: dist/*
 
   release:
-    needs: build
+    name: create GitHub Release with exe, Linux binary, zip and wheels
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -79,14 +168,23 @@ jobs:
           path: artifacts
       - name: Collect artifacts
         run: |
+          set -euo pipefail
           mkdir -p dist
-          find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.sha256' \) -exec cp {} dist/ \;
+          find artifacts -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.sha256' -o -name '*.whl' \) -exec cp {} dist/ \;
+          find artifacts -type f -name 'xianyu-mcp-linux-x64' -exec cp {} dist/ \;
           ls -la dist
+          test -f dist/xianyu-mcp.exe
+          test -f dist/xianyu-mcp-linux-x64
+          test -f dist/xianyu-mcp.exe.sha256
+          test -f dist/xianyu-mcp-linux-x64.sha256
+          count=$(find dist -maxdepth 1 -name '*.whl' | wc -l)
+          [ "$count" -ge 2 ]
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          set -euo pipefail
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             verify=(--verify-tag)
           else
@@ -103,3 +201,37 @@ jobs:
             --target "$GITHUB_SHA" \
             --title "$TAG" \
             --notes-file notes.md "${verify[@]}"
+
+  pages:
+    name: deploy uvx simple index to GitHub Pages
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Generate PEP 503 simple index from release wheels
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/build_pages_index.py --repo "${{ github.repository }}" --outdir site
+      - name: Verify index lists wheels after release
+        run: |
+          set -euo pipefail
+          grep -c '\.whl#sha256=' site/simple/xianyu-mcp/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

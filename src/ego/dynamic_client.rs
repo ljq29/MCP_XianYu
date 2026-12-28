@@ -32,6 +32,7 @@ struct DynamicState {
 pub struct DynamicEgoClient {
     config_path: PathBuf,
     base_overrides: HashMap<String, String>,
+    use_config_file: bool,
     state: Mutex<DynamicState>,
 }
 
@@ -56,14 +57,26 @@ fn err_msg(msg: impl Into<String>) -> EgoClientError {
 
 impl DynamicEgoClient {
     pub fn new(config_path: impl Into<PathBuf>, base_overrides: HashMap<String, String>) -> Self {
+        Self::new_with_options(config_path.into(), base_overrides, true)
+    }
+
+    pub fn new_with_options(
+        config_path: PathBuf,
+        base_overrides: HashMap<String, String>,
+        use_config_file: bool,
+    ) -> Self {
         Self {
-            config_path: config_path.into(),
+            config_path,
             base_overrides,
+            use_config_file,
             state: Mutex::new(DynamicState::default()),
         }
     }
 
     fn read_file_cfg(&self) -> FileConfig {
+        if !self.use_config_file {
+            return FileConfig::default();
+        }
         std::fs::read_to_string(&self.config_path)
             .ok()
             .and_then(|text| parse_file_config(&text, &self.config_path).ok())
@@ -154,10 +167,14 @@ impl DynamicEgoClient {
         };
 
         if tokens.is_empty() {
-            let msg = format!(
-                "ego_mcp_token is not set and auto-discovery found no verified execute token (checked ego-bridge config.yaml and DPAPI token files); start ego-bridge or set ego_mcp_token in {}",
-                self.config_path.display()
-            );
+            let msg = if self.use_config_file {
+                format!(
+                    "ego_mcp_token is not set and auto-discovery found no verified execute token (checked ego-bridge config.yaml and DPAPI token files); start ego-bridge or set ego_mcp_token in {}",
+                    self.config_path.display()
+                )
+            } else {
+                "ego_mcp_token is not set and auto-discovery found no verified execute token; start ego-bridge or set EGO_MCP_TOKEN (or --ego-mcp-token) in stdio env".to_string()
+            };
             state.last_error_at = Some(Instant::now());
             state.last_error = Some(msg.clone());
             if !state.failure_warned {
