@@ -152,11 +152,11 @@ and never queries the unrelated `xianyu-mcp` package on PyPI.
 
 ```bash
 # Windows stdio
-uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-win_amd64.whl xianyu-mcp stdio
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.1/xianyu_mcp-0.3.1-py3-none-win_amd64.whl xianyu-mcp stdio
 # Linux stdio (contains musl static binary)
-uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp stdio
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.1/xianyu_mcp-0.3.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp stdio
 # Linux HTTP server (bind 0.0.0.0 when connecting from another host/container)
-uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp serve --listen 0.0.0.0:8788
+uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.1/xianyu_mcp-0.3.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64.whl xianyu-mcp serve --listen 0.0.0.0:8788
 ```
 
 - **GitHub Pages index** (supports PEP 440 wildcard `==0.3.*` to track newest `0.3.x`):
@@ -178,7 +178,7 @@ MCP client stdio config using `uvx` (on Windows `uvx` is a native `.exe`, so
         "--find-links",
         "https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/",
         "--from",
-        "xianyu-mcp==0.3.0",
+        "xianyu-mcp==0.3.1",
         "xianyu-mcp",
         "stdio"
       ],

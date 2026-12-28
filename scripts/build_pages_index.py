@@ -5,7 +5,7 @@ Once deployed to https://<owner>.github.io/<repo>/simple/xianyu-mcp/, uvx suppor
 version specifiers and wildcard versions via --from (tested with uv 0.9.17):
 
   uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.*" xianyu-mcp stdio
-  uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.0" xianyu-mcp stdio
+  uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.1" xianyu-mcp stdio
 
 (--no-index keeps pip/uv away from the unrelated package named xianyu-mcp on PyPI.)
 """
@@ -110,7 +110,7 @@ def build(repo: str, outdir: Path, pages_url: str, token: str) -> None:
 <p>本页索引指向 GitHub Release 上每次发布打包的平台 wheel（内含原生二进制），用 <code>--no-index</code> 保证不查询 PyPI。</p>
 <ul>
   <li>通配跟最新 0.3 小版本：<pre>uvx --no-index --find-links {html.escape(index_url)} --from "xianyu-mcp==0.3.*" xianyu-mcp stdio</pre></li>
-  <li>精确锁版本：<pre>uvx --no-index --find-links {html.escape(index_url)} --from "xianyu-mcp==0.3.0" xianyu-mcp stdio</pre></li>
+  <li>精确锁版本：<pre>uvx --no-index --find-links {html.escape(index_url)} --from "xianyu-mcp==0.3.1" xianyu-mcp stdio</pre></li>
   <li>跑 HTTP 服务：<pre>uvx --no-index --find-links {html.escape(index_url)} --from "xianyu-mcp==0.3.*" xianyu-mcp serve --listen 0.0.0.0:8788</pre></li>
   <li>GitHub Release 页面：<a href="https://github.com/{html.escape(repo)}/releases">Releases</a>，PEP 503 根索引：<a href="simple/">simple/</a>（共 {len(unique_wheels)} 个 wheel 文件）</li>
 </ul>

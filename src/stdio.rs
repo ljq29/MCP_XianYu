@@ -3,7 +3,7 @@
 //! Call via uvx using wheels published on every GitHub Release:
 //!   uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.*" xianyu-mcp stdio
 //! or a pinned release wheel URL directly:
-//!   uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-win_amd64.whl xianyu-mcp stdio
+//!   uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.1/xianyu_mcp-0.3.1-py3-none-win_amd64.whl xianyu-mcp stdio
 //!
 //! Defaults in stdio mode: no config.yaml read/written (unless --config is given),
 //! no HTTP bearer token, in-memory inbox unless XIANYU_INBOX_PATH is set, and

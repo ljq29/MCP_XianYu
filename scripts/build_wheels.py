@@ -5,7 +5,7 @@ After release, users can run uvx directly against the wheel URL without installi
 or publishing to PyPI (--no-index prevents any PyPI lookup, even though PyPI has an
 unrelated package named xianyu-mcp):
 
-  uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.0/xianyu_mcp-0.3.0-py3-none-win_amd64.whl xianyu-mcp stdio
+  uvx --no-index --from https://github.com/ljq29/MCP_XianYu/releases/download/v0.3.1/xianyu_mcp-0.3.1-py3-none-win_amd64.whl xianyu-mcp stdio
   uvx --no-index --find-links https://ljq29.github.io/MCP_XianYu/simple/xianyu-mcp/ --from "xianyu-mcp==0.3.*" xianyu-mcp stdio
 """
 
@@ -110,12 +110,12 @@ def self_test() -> None:
         tmp = Path(td)
         fake_bin = tmp / "fake.exe"
         fake_bin.write_bytes(b"MZ-fake-binary-payload")
-        whl = build_wheel(fake_bin, "windows-x64", "0.3.0", tmp / "out")
-        assert whl.name == "xianyu_mcp-0.3.0-py3-none-win_amd64.whl"
+        whl = build_wheel(fake_bin, "windows-x64", "0.3.1", tmp / "out")
+        assert whl.name == "xianyu_mcp-0.3.1-py3-none-win_amd64.whl"
         with zipfile.ZipFile(whl) as zf:
             assert zf.testzip() is None
             names = zf.namelist()
-            di = "xianyu_mcp-0.3.0.dist-info"
+            di = "xianyu_mcp-0.3.1.dist-info"
             assert f"{di}/RECORD" in names and f"{di}/WHEEL" in names
             record = zf.read(f"{di}/RECORD").decode("utf-8")
             for line in record.strip().splitlines()[:-1]:
@@ -123,7 +123,7 @@ def self_test() -> None:
                 data = zf.read(arc)
                 assert b64_digest(data) == digest and str(len(data)) == size
             assert "Root-Is-Purelib: false" in zf.read(f"{di}/WHEEL").decode()
-        lin = build_wheel(fake_bin, "linux-x64", "0.3.0", tmp / "out")
+        lin = build_wheel(fake_bin, "linux-x64", "0.3.1", tmp / "out")
         assert "manylinux" in lin.name and "musllinux" in lin.name
     print("build_wheels self-test OK")
 

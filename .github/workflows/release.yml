@@ -130,8 +130,20 @@ jobs:
           BIN="target/x86_64-unknown-linux-musl/release/xianyu-mcp"
           ./$BIN --version | grep "xianyu-mcp ${{ needs.prepare.outputs.version }}"
           file "$BIN"
-          ldd "$BIN" 2>&1 | grep -q "not a dynamic executable" || file "$BIN" | grep -q "statically linked"
-          docker run --rm -v "$PWD/$BIN:/xianyu-mcp:ro" alpine:3.20 /xianyu-mcp --version
+          if readelf -l "$BIN" | grep -q 'INTERP'; then
+            echo "binary unexpectedly has a dynamic interpreter (INTERP segment)" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if docker run --rm -v "$PWD/$BIN:/xianyu-mcp:ro" alpine:3.20 /xianyu-mcp --version; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Alpine container verification failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep 5
+          done
       - name: Build and verify Linux wheel with uvx (stdio handshake + EOF)
         run: |
           set -euo pipefail
