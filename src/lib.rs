@@ -7,5 +7,6 @@ pub mod logging;
 pub mod mcp;
 pub mod stdio;
 pub mod time;
+pub mod workbench_page;
 pub mod wt_tab;
 pub mod xianyu;

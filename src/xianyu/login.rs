@@ -157,6 +157,118 @@ pub fn build_login_status_script(timeout_seconds: i64) -> String {
     LOGIN_STATUS_SCRIPT.replace("__TIMEOUT_MS__", &(secs * 1000).to_string())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginStateResult {
+    pub logged_in: bool,
+    pub nickname: Option<String>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogoutResult {
+    pub logged_out: bool,
+    pub logged_in: bool,
+    pub message: String,
+    pub checked_at: String,
+}
+
+pub fn build_login_state_script() -> String {
+    LOGIN_STATE_SCRIPT.to_string()
+}
+
+pub fn build_logout_script() -> String {
+    LOGOUT_SCRIPT.to_string()
+}
+
+const LOGIN_STATE_SCRIPT: &str = r####"
+async function findWorkbenchPage() {
+  const pages = await task.pages();
+  for (const p of pages) {
+    if (p.label === "workbench-state") return p;
+  }
+  for (const p of pages) {
+    try { if (await p.evaluate(() => window.name === "__xianyu_workbench__")) return p; } catch (e) {}
+  }
+  return await task.newPage();
+}
+
+const page = await findWorkbenchPage();
+try {
+  await page.goto("https://www.goofish.com/", { timeout: 30000 });
+} catch (error) {
+  const message = error && error.message ? String(error.message) : String(error);
+  if (!/timed?\s*out|timeout/i.test(message)) {
+    throw error;
+  }
+}
+await new Promise((r) => setTimeout(r, 2000));
+return await page.evaluate(() => {
+  try { window.name = "__xianyu_workbench__"; } catch (e) {}
+  const cookies = document.cookie || "";
+  const hasUnb = /(?:^|;\s*)unb=/.test(cookies);
+  let nickname = null;
+  const links = Array.from(document.querySelectorAll('a[href*="goofish.com/personal"]'));
+  for (const a of links) {
+    const r = a.getBoundingClientRect();
+    const t = (a.innerText || a.textContent || "").trim();
+    if (r.width > 0 && t && t.length < 40) { nickname = t; break; }
+  }
+  return { loggedIn: hasUnb, nickname: hasUnb ? nickname : null, url: location.href };
+});
+"####;
+
+const LOGOUT_SCRIPT: &str = r####"
+async function findWorkbenchPage() {
+  const pages = await task.pages();
+  for (const p of pages) {
+    if (p.label === "workbench-state") return p;
+  }
+  for (const p of pages) {
+    try { if (await p.evaluate(() => window.name === "__xianyu_workbench__")) return p; } catch (e) {}
+  }
+  return await task.newPage();
+}
+
+const page = await findWorkbenchPage();
+try { await page.goto("https://www.goofish.com/", { timeout: 30000 }); } catch (e) {}
+try { await page.cdp("Network.enable"); } catch (e) {}
+
+const cookieNames = ["cookie2", "_tb_token_", "_nk_", "unb", "tracknick", "havana_lgc_exp", "sgcookie", "_l_g_", "lgc"];
+const domains = [".goofish.com", "goofish.com", "www.goofish.com", "passport.goofish.com", ".taobao.com", "taobao.com", "login.taobao.com"];
+let deletedCount = 0;
+let failedCount = 0;
+for (const name of cookieNames) {
+  for (const domain of domains) {
+    try {
+      await page.cdp("Network.deleteCookies", { name, domain });
+      deletedCount += 1;
+    } catch (e) {
+      failedCount += 1;
+    }
+  }
+}
+for (const origin of ["https://www.goofish.com", "https://passport.goofish.com"]) {
+  try { await page.cdp("Storage.clearDataForOrigin", { origin, storageTypes: "cookies" }); } catch (e) {}
+}
+
+try {
+  await page.goto("https://www.goofish.com/", { timeout: 30000 });
+} catch (error) {
+  const message = error && error.message ? String(error.message) : String(error);
+  if (!/timed?\s*out|timeout/i.test(message)) {
+    throw error;
+  }
+}
+await new Promise((r) => setTimeout(r, 3000));
+const after = await page.evaluate(() => {
+  try { window.name = "__xianyu_workbench__"; } catch (e) {}
+  return { loggedIn: /(?:^|;\s*)unb=/.test(document.cookie || ""), url: location.href };
+});
+return { loggedIn: after.loggedIn, deletedCount, failedCount, url: after.url };
+"####;
+
 const LOGIN_QR_SCRIPT: &str = r####"
 const MINI_LOGIN_URL = "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical&bizParams=&notLoadSsoView=false&notKeepLogin=false&isMobile=false&qrCodeFirst=true&stie=77&rnd=" + Date.now();
 
@@ -483,6 +595,15 @@ mod tests {
         let path = write_qr_png_file(&bytes).unwrap();
         assert!(path.exists());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn logout_script_is_scoped_never_profile_wide() {
+        let s = build_logout_script();
+        assert!(s.contains("Network.deleteCookies"));
+        assert!(!s.contains("clearBrowserCookies"));
+        assert!(!s.contains("Network.clearBrowserCache"));
+        assert!(!s.contains("Storage.clearCookies"));
     }
 
     #[test]

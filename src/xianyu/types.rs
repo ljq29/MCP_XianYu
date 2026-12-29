@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::chat::{ItemChatResult, SendChatMessageResult};
 pub use super::login::{
-    LoginQrInput, LoginQrOutput, LoginQrResult, LoginStatusInput, LoginStatusResult,
+    LoginQrInput, LoginQrOutput, LoginQrResult, LoginStateResult, LoginStatusInput,
+    LoginStatusResult, LogoutResult,
 };
 use super::sku::ItemSkuResult;
 
@@ -169,6 +170,8 @@ pub trait XianyuToolService: Send + Sync {
     ) -> XResult<SendChatMessageResult>;
     async fn get_login_qr(&self, input: LoginQrInput) -> XResult<LoginQrOutput>;
     async fn get_login_status(&self, input: LoginStatusInput) -> XResult<LoginStatusResult>;
+    async fn get_login_state(&self) -> XResult<LoginStateResult>;
+    async fn logout_login(&self) -> XResult<LogoutResult>;
 
     fn supports_health_check(&self) -> bool {
         false

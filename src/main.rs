@@ -173,7 +173,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     );
     let setup_base = format!("http://{}:{}/setup", display_host, http.port);
     println!(
-        "Setup page: {} (open_browser: {})",
+        "Workbench page: {} (open_browser: {})",
         setup_base, config.open_browser
     );
     println!("Keep this console private: anyone who can read the token can search Xianyu as you.");

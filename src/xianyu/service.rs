@@ -605,6 +605,68 @@ impl XianyuService {
         })
     }
 
+    pub async fn get_login_state_inner(&self) -> XResult<crate::xianyu::login::LoginStateResult> {
+        let raw = self
+            .execute(
+                login::build_login_state_script(),
+                45_000,
+                "login_state",
+                "login",
+            )
+            .await?;
+        let logged_in = raw
+            .get("loggedIn")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| {
+                XianyuError::new(
+                    codes::PARSE_ERROR,
+                    "Xianyu login state check returned an unexpected payload",
+                )
+            })?;
+        Ok(crate::xianyu::login::LoginStateResult {
+            logged_in,
+            nickname: raw
+                .get("nickname")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            checked_at: now_iso(),
+        })
+    }
+
+    pub async fn logout_login_inner(&self) -> XResult<crate::xianyu::login::LogoutResult> {
+        let raw = self
+            .execute(
+                login::build_logout_script(),
+                60_000,
+                "logout_login",
+                "login",
+            )
+            .await?;
+        let still_logged_in = raw
+            .get("loggedIn")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| {
+                XianyuError::new(
+                    codes::PARSE_ERROR,
+                    "Xianyu logout returned an unexpected payload",
+                )
+            })?;
+        let logged_out = !still_logged_in;
+        let message = if logged_out {
+            "Xianyu session cookies cleared; the ego browser profile is now logged out of Xianyu"
+                .to_string()
+        } else {
+            "Logout attempted but session cookie is still present; check the ego browser window for SSO/auto-login"
+                .to_string()
+        };
+        Ok(crate::xianyu::login::LogoutResult {
+            logged_out,
+            logged_in: still_logged_in,
+            message,
+            checked_at: now_iso(),
+        })
+    }
+
     async fn execute(
         &self,
         script: String,
@@ -661,6 +723,12 @@ impl XianyuToolService for XianyuService {
     }
     async fn get_login_status(&self, input: LoginStatusInput) -> XResult<LoginStatusResult> {
         self.get_login_status_inner(input).await
+    }
+    async fn get_login_state(&self) -> XResult<crate::xianyu::login::LoginStateResult> {
+        self.get_login_state_inner().await
+    }
+    async fn logout_login(&self) -> XResult<crate::xianyu::login::LogoutResult> {
+        self.logout_login_inner().await
     }
 
     fn supports_health_check(&self) -> bool {
@@ -1169,5 +1237,19 @@ mod tests {
         assert_eq!(st.status, "logged_in");
         assert!(st.logged_in);
         assert_eq!(st.last_qr_code_status.as_deref(), Some("CONFIRMED"));
+    }
+
+    #[tokio::test]
+    async fn login_state_and_logout_map_browser_results() {
+        let (s, b) = service_with(|| Ok(json!({ "loggedIn": true, "nickname": "测试鱼" })));
+        let st = s.get_login_state().await.unwrap();
+        assert!(st.logged_in);
+        assert_eq!(st.nickname.as_deref(), Some("测试鱼"));
+
+        let (s2, _) = service_with(|| Ok(json!({ "loggedIn": false, "deletedCount": 63 })));
+        let out = s2.logout_login().await.unwrap();
+        assert!(out.logged_out);
+        assert!(!out.logged_in);
+        assert_eq!(b.calls.lock().unwrap()[0].2, "login");
     }
 }

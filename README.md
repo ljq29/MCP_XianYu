@@ -46,6 +46,25 @@ Tools:
 | `xianyu_get_login_qr` | Get a fresh login QR as terminal art (`terminalQr`), saved PNG (`imagePath`), and raw `qrText` (optional MCP image via `includeImage`) |
 | `xianyu_login_status` | Check/wait (`timeoutSeconds` 1-60) for QR scan & phone confirmation (`logged_in`, `scanned_waiting_confirm`, `expired`, `verification_required`, ...) |
 
+### Web workbench (for humans)
+
+In `serve` / HTTP mode, open `http://<host>:8788/` (same page also served at
+`/workbench` and `/setup`) in a browser:
+
+1. Enter the server bearer token (`xy_...`, found in `config.yaml` or the startup
+   console summary) into the page's login form. The token is stored in
+   `sessionStorage` (or `localStorage` with "记住 Token") and sent via
+   `Authorization: Bearer` headers; no browser password prompts are used. With
+   `open_browser: true`, the app opens `/setup#token=...` and logs in automatically.
+2. From the dashboard you can refresh the current Xianyu login state, fetch and
+   scan a PNG QR code (with countdown, auto status polling and auto-refresh on
+   expiry), log out of Xianyu with a two-click confirmation (clears scoped
+   Xianyu/Taobao session cookies only), exit workbench login (clears the saved
+   token), inspect ego/inbox watcher status, and copy the MCP client config.
+
+Backing endpoints live under `/api/workbench/*` (all require the bearer token;
+401 responses never emit `WWW-Authenticate` headers).
+
 ### QR login flow
 
 1. `xianyu_get_login_qr` opens Xianyu's official login page in a dedicated tab of

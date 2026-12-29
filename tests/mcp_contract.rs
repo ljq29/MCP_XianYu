@@ -201,6 +201,23 @@ impl XianyuToolService for StubService {
             checked_at: FETCHED_AT.into(),
         })
     }
+
+    async fn get_login_state(&self) -> XResult<LoginStateResult> {
+        Ok(LoginStateResult {
+            logged_in: false,
+            nickname: None,
+            checked_at: FETCHED_AT.into(),
+        })
+    }
+
+    async fn logout_login(&self) -> XResult<LogoutResult> {
+        Ok(LogoutResult {
+            logged_out: true,
+            logged_in: false,
+            message: "ok".into(),
+            checked_at: FETCHED_AT.into(),
+        })
+    }
 }
 
 fn chat_fixture(id: &str) -> ItemChatResult {

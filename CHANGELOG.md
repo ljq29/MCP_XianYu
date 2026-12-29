@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.4.1
+
+### Added
+
+- **Human-friendly web workbench at `/`, `/setup` and `/workbench`**:
+  - Magpie-style in-page token login form (password input + submit button, no
+    `window.prompt` and no HTTP Basic Auth browser popups). Token is stored in
+    `sessionStorage` by default (or `localStorage` if "记住 Token" is checked) and
+    sent as `Authorization: Bearer` on API requests. Also auto-logs in from
+    `#token=...` fragments and strips them from the address bar.
+  - Refresh Xianyu login state, generate/refresh a PNG QR code in the page with
+    countdown and automatic status polling (auto-refreshes once on expiry), and
+    log out of Xianyu (`下线闲鱼账号`) with an inline two-click confirmation that
+    clears only scoped Xianyu/Taobao session cookies (never profile-wide cookie
+    clears). Separate button to exit the workbench session (clears saved token).
+  - Server/ego health, watcher status and pending inbox preview, and a copyable
+    MCP client config snippet.
+  - New token-protected JSON APIs under `/api/workbench/*`; 401 responses never
+    include `WWW-Authenticate` headers, and page HTML never embeds the server token.
+
 ## v0.4.0
 
 ### Added

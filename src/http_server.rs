@@ -2,8 +2,10 @@ use crate::config::parse_listen_address;
 use crate::mcp::{
     rpc_error_with_null, McpServer, SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
-use crate::xianyu::inbox::InboxController;
-use crate::xianyu::types::XianyuToolService;
+use crate::workbench_page::WORKBENCH_PAGE_HTML;
+use crate::xianyu::inbox::{InboxController, ReadInboxInput};
+use crate::xianyu::login::LoginStatusInput;
+use crate::xianyu::types::{LoginQrInput, XianyuToolService};
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -208,6 +210,15 @@ pub async fn start_http_server(
         .route("/healthz", any(health_handler))
         .route("/setup", any(setup_page_handler))
         .route("/", any(setup_page_handler))
+        .route("/workbench", any(setup_page_handler))
+        .route("/api/workbench/overview", any(workbench_overview_handler))
+        .route(
+            "/api/workbench/login-state",
+            any(workbench_login_state_handler),
+        )
+        .route("/api/workbench/qr", any(workbench_qr_handler))
+        .route("/api/workbench/qr-status", any(workbench_qr_status_handler))
+        .route("/api/workbench/logout", any(workbench_logout_handler))
         .route("/mcp", any(mcp_handler))
         .fallback(not_found_handler)
         .layer(axum::extract::DefaultBodyLimit::disable())
@@ -299,55 +310,7 @@ async fn not_found_handler() -> Response {
     outer_json(StatusCode::NOT_FOUND, &json!({ "error": "not_found" }))
 }
 
-const SETUP_PAGE_HTML: &str = r#"<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>xianyu-mcp setup</title>
-<style>
-body { font-family: system-ui, "Microsoft YaHei", sans-serif; max-width: 820px; margin: 40px auto; padding: 0 20px; color: #222; }
-code, pre { font-family: Consolas, monospace; background: #f5f5f5; border-radius: 4px; }
-pre { padding: 14px; overflow-x: auto; }
-a { color: #1677ff; }
-#token-warn { color: #d4380d; font-weight: 600; }
-</style>
-</head>
-<body>
-<h2>xianyu-mcp 本地服务已在运行</h2>
-<p>MCP 接入地址：<code id="mcp-url"></code></p>
-<p>健康检查：<a href="/healthz" target="_blank"><code id="health-url"></code></a>（默认每次检查会触发一次 ego-bridge 状态检查）</p>
-<div id="token-box" style="display:none">
-  <h3>MCP 客户端配置（添加到 mcpServers 下）</h3>
-  <pre id="snippet"></pre>
-</div>
-<p id="token-missing" style="display:none" class="no-style"></p>
-<script>
-(function () {
-  var origin = location.origin;
-  document.getElementById('mcp-url').textContent = origin + '/mcp';
-  document.getElementById('health-url').textContent = origin + '/healthz';
-  var hash = location.hash || '';
-  var m = /(?:^#|[&#])token=([^&]+)/.exec(hash);
-  if (m) {
-    var token = decodeURIComponent(m[1]);
-    document.getElementById('token-box').style.display = 'block';
-    var cfg = { xianyu: { type: 'http', url: origin + '/mcp', headers: { Authorization: 'Bearer ' + token } } };
-    document.getElementById('snippet').textContent = JSON.stringify(cfg, null, 2);
-  } else {
-    var p = document.getElementById('token-missing');
-    p.id = 'token-warn';
-    p.textContent = 'URL 中未携带 #token=... 参数。请查看 xianyu-mcp 控制台启动摘要中的 MCP token 和客户端配置片段。';
-    p.style.display = 'block';
-  }
-  // Remove token fragment from address bar history after reading it locally.
-  if (history.replaceState) {
-    history.replaceState(null, document.title, location.pathname + location.search);
-  }
-})();
-</script>
-</body>
-</html>"#;
+const SETUP_PAGE_HTML: &str = WORKBENCH_PAGE_HTML;
 
 async fn setup_page_handler(req: Request) -> Response {
     if req.method() != axum::http::Method::GET {
@@ -366,6 +329,210 @@ async fn setup_page_handler(req: Request) -> Response {
     builder
         .body(axum::body::Body::from(SETUP_PAGE_HTML))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn workbench_unauthorized() -> Response {
+    outer_json(
+        StatusCode::UNAUTHORIZED,
+        &json!({
+            "error": "unauthorized",
+            "message": "A valid bearer token is required (Authorization: Bearer <token>)",
+        }),
+    )
+}
+
+fn workbench_method_not_allowed(allow: &str) -> Response {
+    json_response_with(
+        StatusCode::METHOD_NOT_ALLOWED,
+        &json!({ "error": "method_not_allowed" }),
+        "application/json; charset=utf-8",
+        &[("allow", allow)],
+        true,
+    )
+}
+
+fn workbench_service_error(err: crate::error::XianyuError) -> Response {
+    outer_json(
+        StatusCode::BAD_GATEWAY,
+        &json!({
+            "error": err.code,
+            "message": crate::mcp::redact_secrets(&err.message),
+        }),
+    )
+}
+
+async fn workbench_body_json(req: Request) -> Result<Value, Response> {
+    let bytes = to_bytes(req.into_body(), MAX_REQUEST_BODY_SIZE)
+        .await
+        .map_err(|_| {
+            workbench_service_error(crate::error::XianyuError::new(
+                "invalid_body",
+                "Failed to read request body",
+            ))
+        })?;
+    if bytes.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice::<Value>(&bytes).map_err(|_| {
+        outer_json(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid_json", "message": "Request body must be valid JSON" }),
+        )
+    })
+}
+
+async fn workbench_overview_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !is_authorized(req.headers(), &state.token) {
+        return workbench_unauthorized();
+    }
+    if req.method() != axum::http::Method::GET {
+        return workbench_method_not_allowed("GET");
+    }
+    let (inbox_status, inbox_value, inbox_error) = match state.inbox.status().await {
+        Ok(st) => (
+            "ok",
+            serde_json::to_value(st).unwrap_or_else(|_| json!({})),
+            None,
+        ),
+        Err(err) => (
+            "error",
+            json!({}),
+            Some(crate::mcp::redact_secrets(&err.message)),
+        ),
+    };
+    let recent_messages = match state
+        .inbox
+        .read_inbox(ReadInboxInput {
+            id_or_url: None,
+            limit: Some(20),
+        })
+        .await
+    {
+        Ok(r) => serde_json::to_value(r.messages).unwrap_or_else(|_| json!([])),
+        Err(_) => json!([]),
+    };
+    let (ego_status, ego_error) = if state.service.supports_health_check() {
+        match state.service.check_health().await {
+            Ok(()) => ("ok", None),
+            Err(msg) => ("error", Some(crate::mcp::redact_secrets(&msg))),
+        }
+    } else {
+        ("unchecked", None)
+    };
+    let active_sessions = state.sessions.read().unwrap().len();
+    let mut body = json!({
+        "version": SERVER_VERSION,
+        "serverName": SERVER_NAME,
+        "egoStatus": ego_status,
+        "inboxStatus": inbox_status,
+        "inbox": inbox_value,
+        "recentMessages": recent_messages,
+        "activeSessions": active_sessions,
+    });
+    if let Some(e) = ego_error {
+        body["egoError"] = Value::String(e);
+    }
+    if let Some(e) = inbox_error {
+        body["inboxError"] = Value::String(e);
+    }
+    outer_json(StatusCode::OK, &body)
+}
+
+async fn workbench_login_state_handler(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+) -> Response {
+    if !is_authorized(req.headers(), &state.token) {
+        return workbench_unauthorized();
+    }
+    if req.method() != axum::http::Method::POST {
+        return workbench_method_not_allowed("POST");
+    }
+    match state.service.get_login_state().await {
+        Ok(r) => outer_json(
+            StatusCode::OK,
+            &serde_json::to_value(r).unwrap_or_else(|_| json!({})),
+        ),
+        Err(e) => workbench_service_error(e),
+    }
+}
+
+async fn workbench_qr_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !is_authorized(req.headers(), &state.token) {
+        return workbench_unauthorized();
+    }
+    if req.method() != axum::http::Method::POST {
+        return workbench_method_not_allowed("POST");
+    }
+    if let Err(resp) = workbench_body_json(req).await {
+        return resp;
+    }
+    match state
+        .service
+        .get_login_qr(LoginQrInput {
+            include_image: true,
+        })
+        .await
+    {
+        Ok(out) => {
+            let mut v = serde_json::to_value(out.result).unwrap_or_else(|_| json!({}));
+            if let Some(map) = v.as_object_mut() {
+                map.insert(
+                    "imageBase64".into(),
+                    out.png_base64.map(Value::String).unwrap_or(Value::Null),
+                );
+            }
+            outer_json(StatusCode::OK, &v)
+        }
+        Err(e) => workbench_service_error(e),
+    }
+}
+
+async fn workbench_qr_status_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !is_authorized(req.headers(), &state.token) {
+        return workbench_unauthorized();
+    }
+    if req.method() != axum::http::Method::POST {
+        return workbench_method_not_allowed("POST");
+    }
+    let body = match workbench_body_json(req).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let timeout_seconds = body
+        .get("timeoutSeconds")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(10)
+        .clamp(1, 30);
+    match state
+        .service
+        .get_login_status(LoginStatusInput {
+            timeout_seconds: Some(timeout_seconds),
+        })
+        .await
+    {
+        Ok(r) => outer_json(
+            StatusCode::OK,
+            &serde_json::to_value(r).unwrap_or_else(|_| json!({})),
+        ),
+        Err(e) => workbench_service_error(e),
+    }
+}
+
+async fn workbench_logout_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    if !is_authorized(req.headers(), &state.token) {
+        return workbench_unauthorized();
+    }
+    if req.method() != axum::http::Method::POST {
+        return workbench_method_not_allowed("POST");
+    }
+    match state.service.logout_login().await {
+        Ok(r) => outer_json(
+            StatusCode::OK,
+            &serde_json::to_value(r).unwrap_or_else(|_| json!({})),
+        ),
+        Err(e) => workbench_service_error(e),
+    }
 }
 
 async fn health_handler(State(state): State<Arc<AppState>>, req: Request) -> Response {
@@ -938,14 +1105,51 @@ mod tests {
         ) -> crate::error::XResult<crate::xianyu::chat::SendChatMessageResult> {
             unimplemented!()
         }
-        async fn get_login_qr(&self, _: LoginQrInput) -> crate::error::XResult<LoginQrOutput> {
-            unimplemented!()
+        async fn get_login_qr(&self, input: LoginQrInput) -> crate::error::XResult<LoginQrOutput> {
+            Ok(LoginQrOutput {
+                result: crate::xianyu::login::LoginQrResult {
+                    status: "waiting_scan".into(),
+                    qr_text: Some("https://passport.goofish.com/qrcodeCheck.htm?lgToken=wb".into()),
+                    terminal_qr: Some("████\n█  █\n████".into()),
+                    image_path: Some("C:/temp/wb-qr.png".into()),
+                    expires_in_seconds: 120,
+                    already_logged_in: false,
+                    message: "scan".into(),
+                    fetched_at: "2026-12-29T00:00:00Z".into(),
+                },
+                png_base64: if input.include_image {
+                    Some("aGVsbG8=".into())
+                } else {
+                    None
+                },
+            })
         }
         async fn get_login_status(
             &self,
             _: LoginStatusInput,
         ) -> crate::error::XResult<LoginStatusResult> {
-            unimplemented!()
+            Ok(LoginStatusResult {
+                status: "logged_in".into(),
+                logged_in: true,
+                last_qr_code_status: Some("CONFIRMED".into()),
+                reason: None,
+                checked_at: "2026-12-29T00:00:00Z".into(),
+            })
+        }
+        async fn get_login_state(&self) -> crate::error::XResult<LoginStateResult> {
+            Ok(LoginStateResult {
+                logged_in: true,
+                nickname: Some("测试用户".into()),
+                checked_at: "2026-12-29T00:00:00Z".into(),
+            })
+        }
+        async fn logout_login(&self) -> crate::error::XResult<LogoutResult> {
+            Ok(LogoutResult {
+                logged_out: true,
+                logged_in: false,
+                message: "cleared".into(),
+                checked_at: "2026-12-29T00:00:00Z".into(),
+            })
         }
         fn supports_health_check(&self) -> bool {
             self.fail_health
@@ -1341,5 +1545,134 @@ mod tests {
 
         handle.close().await;
         h2.close().await;
+    }
+
+    #[tokio::test]
+    async fn workbench_endpoints_require_bearer_and_serve_payloads() {
+        let token = "xy_unit_test_token_do_not_use";
+        let (handle, _dir, _) = spawn_server(
+            Arc::new(MockService { fail_health: false }),
+            HttpServerOptions::default(),
+            false,
+        )
+        .await;
+        let c = client();
+
+        let wb = c
+            .get(format!("{}/workbench", handle.url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wb.status(), 200);
+        let wb_html = wb.text().await.unwrap();
+        assert!(wb_html.contains("login-form"));
+        assert!(wb_html.contains("location.hash"));
+        assert!(!wb_html.contains(token));
+        assert!(!wb_html.contains("window.prompt"));
+
+        for path in [
+            "/api/workbench/overview",
+            "/api/workbench/login-state",
+            "/api/workbench/qr",
+            "/api/workbench/qr-status",
+            "/api/workbench/logout",
+        ] {
+            let r = c
+                .get(format!("{}{}", handle.url, path))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 401, "GET {path} must require bearer");
+            assert!(r.headers().get("www-authenticate").is_none());
+            let rp = c
+                .post(format!("{}{}", handle.url, path))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(rp.status(), 401, "POST {path} must require bearer");
+            assert!(rp.headers().get("www-authenticate").is_none());
+        }
+
+        let bad = c
+            .post(format!("{}/api/workbench/logout", handle.url))
+            .header("authorization", "Bearer wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 401);
+
+        let ov = auth(
+            c.get(format!("{}/api/workbench/overview", handle.url)),
+            token,
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(ov.status(), 200);
+        let ov_body: Value = ov.json().await.unwrap();
+        assert_eq!(ov_body["version"], env!("CARGO_PKG_VERSION"));
+        assert!(ov_body["inbox"].is_object());
+        assert!(!ov_body.to_string().contains(token));
+
+        let ls = auth(
+            c.post(format!("{}/api/workbench/login-state", handle.url)),
+            token,
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(ls.status(), 200);
+        let ls_body: Value = ls.json().await.unwrap();
+        assert_eq!(ls_body["loggedIn"], json!(true));
+        assert_eq!(ls_body["nickname"], json!("测试用户"));
+
+        let qr = auth(c.post(format!("{}/api/workbench/qr", handle.url)), token)
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(qr.status(), 200);
+        let qr_body: Value = qr.json().await.unwrap();
+        assert_eq!(qr_body["imageBase64"], json!("aGVsbG8="));
+        assert_eq!(qr_body["status"], json!("waiting_scan"));
+
+        let qs = auth(
+            c.post(format!("{}/api/workbench/qr-status", handle.url)),
+            token,
+        )
+        .header("content-type", "application/json")
+        .body(r#"{"timeoutSeconds": 3}"#)
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(qs.status(), 200);
+        assert_eq!(qs.json::<Value>().await.unwrap()["loggedIn"], json!(true));
+
+        let out = auth(
+            c.post(format!("{}/api/workbench/logout", handle.url)),
+            token,
+        )
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(out.status(), 200);
+        assert_eq!(out.json::<Value>().await.unwrap()["loggedOut"], json!(true));
+
+        let wrong_method = auth(c.get(format!("{}/api/workbench/logout", handle.url)), token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_method.status(), 405);
+
+        let bad_json = auth(c.post(format!("{}/api/workbench/qr", handle.url)), token)
+            .header("content-type", "application/json")
+            .body("{not json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_json.status(), 400);
+
+        handle.close().await;
     }
 }
