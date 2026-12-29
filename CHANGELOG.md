@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.4.0
+
+### Added
+
+- **QR code login tools (`xianyu_get_login_qr`, `xianyu_login_status`)**: when
+  Xianyu needs login or the browser session expires, the agent can request a
+  fresh login QR directly from the official Xianyu login page in ego lite.
+  - `xianyu_get_login_qr` returns pre-rendered terminal QR art (`terminalQr`),
+    a saved PNG path (`imagePath`), and the raw encoded URL (`qrText`), with an
+    optional MCP image attachment (`includeImage: true`). Terminal QR and PNG
+    are rendered in Rust with `qrcode`/`image` from the QR-generate response's
+    `codeContent` (no canvas `toDataURL` or cookie reading required).
+  - `xianyu_login_status` long-polls the official login page's own QR status
+    updates (`timeoutSeconds` 1-60) and reports `waiting_scan`,
+    `scanned_waiting_confirm`, `logged_in`, `expired`,
+    `verification_required`, or `no_active_qr`. On `logged_in` the session is
+    already shared by all other Xianyu tools in the ego lite browser.
+
 ## v0.3.1
 
 ### Added

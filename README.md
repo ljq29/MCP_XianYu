@@ -24,7 +24,9 @@ Xianyu/Goofish. Use it with your own account and at your own risk.
 The server exposes Streamable HTTP MCP at `/mcp` and a health check at
 `/healthz`. It drives the browser only through the `nodejs` tool of a running
 ego-bridge instance, so ego lite must be running and logged into Xianyu on the
-same machine (or a reachable host).
+same machine (or a reachable host). If the session is not logged in, the agent
+can request a QR code via `xianyu_get_login_qr` and poll the result with
+`xianyu_login_status` so the user can scan with the Xianyu mobile App.
 
 Tools:
 
@@ -41,6 +43,25 @@ Tools:
 | `xianyu_read_inbox` | Read the local inbox snapshot |
 | `xianyu_ack_messages` | Acknowledge inbox messages |
 | `xianyu_watch_status` | Inspect watch state and failures |
+| `xianyu_get_login_qr` | Get a fresh login QR as terminal art (`terminalQr`), saved PNG (`imagePath`), and raw `qrText` (optional MCP image via `includeImage`) |
+| `xianyu_login_status` | Check/wait (`timeoutSeconds` 1-60) for QR scan & phone confirmation (`logged_in`, `scanned_waiting_confirm`, `expired`, `verification_required`, ...) |
+
+### QR login flow
+
+1. `xianyu_get_login_qr` opens Xianyu's official login page in a dedicated tab of
+   the ego browser and captures a fresh `codeContent` URL from the page's own
+   QR-generate request. It renders the QR locally in Rust (no screenshot or
+   cookie reading needed).
+2. The agent prints `terminalQr` verbatim inside a Markdown code block for the
+   user to scan with the Xianyu App. If the terminal QR cannot be scanned, the
+   user can open `imagePath` (or the agent can pass `includeImage: true` to
+   attach the PNG directly). `qrText` is a one-time login token URL and must
+   not be opened with FetchURL/browser.
+3. `xianyu_login_status` waits inside the browser until scan/confirmation state
+   changes or `timeoutSeconds` elapses. On `logged_in`, cookies are already set
+   in the shared ego lite browser profile, so other `xianyu_*` tools reuse the
+   logged-in session automatically. Slider/captcha checks
+   (`verification_required`) must be completed by the user in the browser window.
 
 ## Quick start on Windows (recommended)
 

@@ -541,6 +541,59 @@ impl McpServer {
                 let r = self.inbox.status().await.map_err(|e| failure_result(&e))?;
                 Ok(CallOutput::Plain(serde_json::to_value(r).unwrap()))
             }
+            "xianyu_get_login_qr" => {
+                let include_image = match obj.get("includeImage") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(b)) => *b,
+                    Some(other) => {
+                        return Err(validation_error(
+                            name,
+                            &format!(
+                                "Expected boolean, received {} at includeImage",
+                                json_type_name(other)
+                            ),
+                        ))
+                    }
+                };
+                let out = self
+                    .service
+                    .get_login_qr(LoginQrInput { include_image })
+                    .await
+                    .map_err(|e| failure_result(&e))?;
+                let metadata = serde_json::to_value(&out.result).unwrap();
+                self.validate_output(name, &metadata).map_err(|m| {
+                    failure_message_result(&format!(
+                        "MCP error -32602: Output validation error: {m}"
+                    ))
+                })?;
+                let mut content = vec![json!({
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&metadata).unwrap(),
+                })];
+                if let Some(png_base64) = out.png_base64 {
+                    content.push(json!({
+                        "type": "image",
+                        "data": png_base64,
+                        "mimeType": "image/png",
+                    }));
+                }
+                Ok(CallOutput::Ready(json!({
+                    "content": content,
+                    "structuredContent": metadata,
+                })))
+            }
+            "xianyu_login_status" => {
+                let timeout_seconds = opt_int(obj, "timeoutSeconds", 15, 1, 60)
+                    .map_err(|d| validation_error(name, &d))?;
+                let result = self
+                    .service
+                    .get_login_status(LoginStatusInput {
+                        timeout_seconds: Some(timeout_seconds),
+                    })
+                    .await
+                    .map_err(|e| failure_result(&e))?;
+                Ok(CallOutput::Plain(serde_json::to_value(result).unwrap()))
+            }
             _ => Err(failure_message_result(&format!(
                 "MCP error -32602: Tool {name} not found"
             ))),
@@ -752,7 +805,7 @@ mod tests {
     #[test]
     fn tool_definitions_have_expected_contracts() {
         let tools = tool_definitions();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 13);
         let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         names.sort();
         assert_eq!(
@@ -763,6 +816,8 @@ mod tests {
                 "xianyu_get_item",
                 "xianyu_get_item_images",
                 "xianyu_get_item_skus",
+                "xianyu_get_login_qr",
+                "xianyu_login_status",
                 "xianyu_read_inbox",
                 "xianyu_search",
                 "xianyu_send_chat_message",

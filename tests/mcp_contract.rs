@@ -171,6 +171,36 @@ impl XianyuToolService for StubService {
             },
         })
     }
+
+    async fn get_login_qr(&self, input: LoginQrInput) -> XResult<LoginQrOutput> {
+        Ok(LoginQrOutput {
+            result: LoginQrResult {
+                status: "waiting_scan".into(),
+                qr_text: Some("https://passport.goofish.com/qrcodeCheck.htm?lgToken=stub".into()),
+                terminal_qr: Some("████\n█  █\n████".into()),
+                image_path: Some("C:/temp/qr.png".into()),
+                expires_in_seconds: 120,
+                already_logged_in: false,
+                message: "scan".into(),
+                fetched_at: FETCHED_AT.into(),
+            },
+            png_base64: if input.include_image {
+                Some("aGVsbG8=".into())
+            } else {
+                None
+            },
+        })
+    }
+
+    async fn get_login_status(&self, _: LoginStatusInput) -> XResult<LoginStatusResult> {
+        Ok(LoginStatusResult {
+            status: "logged_in".into(),
+            logged_in: true,
+            last_qr_code_status: Some("CONFIRMED".into()),
+            reason: Some("ok".into()),
+            checked_at: FETCHED_AT.into(),
+        })
+    }
 }
 
 fn chat_fixture(id: &str) -> ItemChatResult {
@@ -246,6 +276,8 @@ async fn every_tool_success_payload_validates_and_has_expected_shape() {
         ("xianyu_read_inbox", json!({"idOrUrl": ITEM_ID})),
         ("xianyu_ack_messages", json!({"idOrUrl": ITEM_ID})),
         ("xianyu_watch_status", json!({})),
+        ("xianyu_get_login_qr", json!({"includeImage": true})),
+        ("xianyu_login_status", json!({"timeoutSeconds": 5})),
         (
             "xianyu_watch_chat",
             json!({"idOrUrl": ITEM_ID, "active": false}),
@@ -270,6 +302,24 @@ async fn every_tool_success_payload_validates_and_has_expected_shape() {
     assert_eq!(image_blocks[1]["type"], "image");
     assert_eq!(image_blocks[1]["data"], "aGVsbG8=");
     assert_eq!(image_blocks[1]["mimeType"], "image/jpeg");
+
+    let qr_no_image = mcp.call_tool("xianyu_get_login_qr", json!({})).await;
+    assert_valid_success(&qr_no_image);
+    assert_eq!(qr_no_image["content"].as_array().unwrap().len(), 1);
+
+    let qr_with_image = mcp
+        .call_tool("xianyu_get_login_qr", json!({"includeImage": true}))
+        .await;
+    assert_valid_success(&qr_with_image);
+    let qr_blocks = qr_with_image["content"].as_array().unwrap();
+    assert_eq!(qr_blocks.len(), 2);
+    assert_eq!(qr_blocks[1]["type"], "image");
+    assert_eq!(qr_blocks[1]["mimeType"], "image/png");
+
+    for bad in [json!({"timeoutSeconds": 0}), json!({"timeoutSeconds": 61})] {
+        let r = mcp.call_tool("xianyu_login_status", bad).await;
+        assert_eq!(r["isError"], true);
+    }
 
     // Send auto-watches its conversation in the real inbox.
     let status = mcp.call_tool("xianyu_watch_status", json!({})).await;

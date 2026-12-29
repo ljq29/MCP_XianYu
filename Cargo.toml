@@ -1,6 +1,6 @@
 [package]
 name = "xianyu-mcp"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "HTTP MCP server for Xianyu powered by ego-bridge"
 license = "MIT"
@@ -39,6 +39,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tower = { version = "0.5", features = ["util"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+qrcode = { version = "0.15", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

@@ -938,6 +938,15 @@ mod tests {
         ) -> crate::error::XResult<crate::xianyu::chat::SendChatMessageResult> {
             unimplemented!()
         }
+        async fn get_login_qr(&self, _: LoginQrInput) -> crate::error::XResult<LoginQrOutput> {
+            unimplemented!()
+        }
+        async fn get_login_status(
+            &self,
+            _: LoginStatusInput,
+        ) -> crate::error::XResult<LoginStatusResult> {
+            unimplemented!()
+        }
         fn supports_health_check(&self) -> bool {
             self.fail_health
         }
@@ -1102,7 +1111,7 @@ mod tests {
             .unwrap();
         assert_eq!(list.status(), 200);
         let lb: Value = list.json().await.unwrap();
-        assert_eq!(lb["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(lb["result"]["tools"].as_array().unwrap().len(), 13);
 
         let call = auth(c.post(&handle.mcp_url), token)
             .header("mcp-session-id", &sid)

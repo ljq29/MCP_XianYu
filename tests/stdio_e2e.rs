@@ -172,7 +172,7 @@ async fn stdio_without_config_file_handshakes_lists_and_exits_cleanly_on_eof() {
         .send(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}))
         .await;
     let list = client.recv().await;
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
 
     // Missing ego token: handshake succeeded; tool call must return isError without killing process.
     client

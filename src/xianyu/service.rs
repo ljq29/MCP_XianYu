@@ -4,6 +4,7 @@ use crate::time::now_iso;
 use crate::xianyu::chat::{self, ItemChatResult, SendChatMessageResult};
 use crate::xianyu::image::{self, DownloadedImage};
 use crate::xianyu::item;
+use crate::xianyu::login::{self, LoginQrOutput, LoginStatusResult};
 use crate::xianyu::search::{self, SearchBrowserInput};
 use crate::xianyu::sku::{self, ItemSkuResult};
 use crate::xianyu::types::*;
@@ -31,6 +32,8 @@ const CHAT_DEFAULT_LIMIT: i64 = 20;
 const CHAT_MAX_LIMIT: i64 = 50;
 const CHAT_MAX_MESSAGE_LENGTH: usize = 2_000;
 const CHAT_TIMEOUT_MS: u64 = 90_000;
+const LOGIN_QR_TIMEOUT_MS: u64 = 60_000;
+const LOGIN_STATUS_OVERHEAD_MS: u64 = 45_000;
 
 pub struct XianyuService {
     browser: Arc<dyn BrowserExecutor>,
@@ -457,6 +460,151 @@ impl XianyuService {
         }
     }
 
+    pub async fn get_login_qr_inner(&self, input: LoginQrInput) -> XResult<LoginQrOutput> {
+        let raw = self
+            .execute(
+                login::build_login_qr_script(),
+                LOGIN_QR_TIMEOUT_MS,
+                "login_qr",
+                "login",
+            )
+            .await?;
+        let status = raw.get("status").and_then(|v| v.as_str()).unwrap_or("");
+        let already_logged_in = raw
+            .get("alreadyLoggedIn")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match status {
+            "ok" => {
+                let code_content = raw
+                    .get("codeContent")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        XianyuError::new(
+                            codes::PARSE_ERROR,
+                            "Xianyu login page returned ok without a QR codeContent",
+                        )
+                    })?;
+                let terminal_qr = login::render_terminal_qr(code_content).map_err(|msg| {
+                    XianyuError::new(codes::PARSE_ERROR, format!("Failed to render QR: {msg}"))
+                })?;
+                let (png_bytes, png_base64) =
+                    login::render_qr_png(code_content).map_err(|msg| {
+                        XianyuError::new(
+                            codes::PARSE_ERROR,
+                            format!("Failed to render QR PNG: {msg}"),
+                        )
+                    })?;
+                let path = login::write_qr_png_file(&png_bytes).map_err(|msg| {
+                    XianyuError::new(
+                        codes::BROWSER_ERROR,
+                        format!("Failed to save QR PNG: {msg}"),
+                    )
+                })?;
+                Ok(LoginQrOutput {
+                    result: LoginQrResult {
+                        status: "waiting_scan".into(),
+                        qr_text: Some(code_content.to_string()),
+                        terminal_qr: Some(terminal_qr),
+                        image_path: Some(path.to_string_lossy().into_owned()),
+                        expires_in_seconds: login::LOGIN_QR_TTL_SECONDS,
+                        already_logged_in,
+                        message: "Show terminalQr verbatim inside a Markdown code block for the user to scan with the Xianyu mobile App (首页左上角扫一扫). If they cannot scan the terminal QR, give them imagePath (or call again with includeImage=true). Do NOT open qrText as a web URL. Then call xianyu_login_status to wait for scan/confirmation; if expired, call xianyu_get_login_qr again."
+                            .into(),
+                        fetched_at: now_iso(),
+                    },
+                    png_base64: if input.include_image {
+                        Some(png_base64)
+                    } else {
+                        None
+                    },
+                })
+            }
+            "verification_required" => {
+                let reason = raw
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("login requires manual verification in the ego browser window");
+                Ok(LoginQrOutput {
+                    result: LoginQrResult {
+                        status: "verification_required".into(),
+                        qr_text: None,
+                        terminal_qr: None,
+                        image_path: None,
+                        expires_in_seconds: 0,
+                        already_logged_in,
+                        message: format!("{reason}. Ask the user to complete the slider/security check manually in the ego lite browser window, then call xianyu_get_login_qr again."),
+                        fetched_at: now_iso(),
+                    },
+                    png_base64: None,
+                })
+            }
+            _ => {
+                let reason = raw
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unexpected response from login page");
+                Err(XianyuError::new(
+                    codes::BROWSER_ERROR,
+                    format!("Failed to obtain Xianyu login QR: {reason}"),
+                ))
+            }
+        }
+    }
+
+    pub async fn get_login_status_inner(
+        &self,
+        input: LoginStatusInput,
+    ) -> XResult<LoginStatusResult> {
+        let timeout_seconds = input
+            .timeout_seconds
+            .unwrap_or(15)
+            .clamp(1, login::MAX_LOGIN_STATUS_WAIT_SECONDS);
+        let timeout_ms = (timeout_seconds as u64) * 1_000 + LOGIN_STATUS_OVERHEAD_MS;
+        let raw = self
+            .execute(
+                login::build_login_status_script(timeout_seconds),
+                timeout_ms,
+                "login_status",
+                "login",
+            )
+            .await?;
+        let status = raw
+            .get("status")
+            .and_then(|v| v.as_str())
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "waiting_scan"
+                        | "scanned_waiting_confirm"
+                        | "logged_in"
+                        | "expired"
+                        | "verification_required"
+                        | "no_active_qr"
+                )
+            })
+            .ok_or_else(|| {
+                XianyuError::new(
+                    codes::PARSE_ERROR,
+                    "Xianyu login status returned an unexpected payload",
+                )
+            })?;
+        Ok(LoginStatusResult {
+            status: status.to_string(),
+            logged_in: raw
+                .get("loggedIn")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            last_qr_code_status: raw
+                .get("lastQrCodeStatus")
+                .and_then(|v| v.as_str())
+                .map(String::from),
+            reason: raw.get("reason").and_then(|v| v.as_str()).map(String::from),
+            checked_at: now_iso(),
+        })
+    }
+
     async fn execute(
         &self,
         script: String,
@@ -508,6 +656,13 @@ impl XianyuToolService for XianyuService {
         self.send_chat_message_inner(input).await
     }
 
+    async fn get_login_qr(&self, input: LoginQrInput) -> XResult<LoginQrOutput> {
+        self.get_login_qr_inner(input).await
+    }
+    async fn get_login_status(&self, input: LoginStatusInput) -> XResult<LoginStatusResult> {
+        self.get_login_status_inner(input).await
+    }
+
     fn supports_health_check(&self) -> bool {
         true
     }
@@ -550,6 +705,7 @@ fn search_timeout(page: i64) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     struct FakeBrowser {
@@ -940,5 +1096,78 @@ mod tests {
         assert_eq!(err.code, "send_unconfirmed");
         let details = err.details.unwrap();
         assert_eq!(details.get("inputCleared"), Some(&json!(false)));
+    }
+
+    #[tokio::test]
+    async fn login_qr_renders_text_png_and_attachment_flag() {
+        let (s, b) = service_with(|| {
+            Ok(json!({
+                "status": "ok",
+                "codeContent": "https://passport.goofish.com/qrcodeCheck.htm?lgToken=test_0000000&_from=havana",
+                "t": "12345",
+                "alreadyLoggedIn": true,
+            }))
+        });
+        let out = s
+            .get_login_qr(LoginQrInput {
+                include_image: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(out.result.status, "waiting_scan");
+        assert!(out.result.already_logged_in);
+        assert!(out.result.terminal_qr.as_deref().unwrap().contains('█'));
+        assert!(out.png_base64.is_none());
+        let path = PathBuf::from(out.result.image_path.as_deref().unwrap());
+        assert!(path.exists());
+        std::fs::remove_file(path).ok();
+        assert_eq!(b.calls.lock().unwrap()[0].2, "login");
+
+        let out2 = s
+            .get_login_qr(LoginQrInput {
+                include_image: true,
+            })
+            .await
+            .unwrap();
+        assert!(out2.png_base64.as_deref().unwrap().starts_with("iVBOR"));
+        if let Some(p) = out2.result.image_path {
+            std::fs::remove_file(PathBuf::from(p)).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn login_qr_and_status_handle_non_ok_states() {
+        let (s, _) = service_with(|| {
+            Ok(json!({
+                "status": "verification_required",
+                "alreadyLoggedIn": false,
+                "reason": "slider required",
+            }))
+        });
+        let out = s.get_login_qr(LoginQrInput::default()).await.unwrap();
+        assert_eq!(out.result.status, "verification_required");
+        assert!(out.result.qr_text.is_none());
+        assert!(out.png_base64.is_none());
+
+        let (s2, _) = service_with(|| Ok(json!({ "status": "error", "reason": "timeout" })));
+        assert!(s2.get_login_qr(LoginQrInput::default()).await.is_err());
+
+        let (s3, _) = service_with(|| {
+            Ok(json!({
+                "status": "logged_in",
+                "loggedIn": true,
+                "lastQrCodeStatus": "CONFIRMED",
+                "reason": "done",
+            }))
+        });
+        let st = s3
+            .get_login_status(LoginStatusInput {
+                timeout_seconds: Some(500),
+            })
+            .await
+            .unwrap();
+        assert_eq!(st.status, "logged_in");
+        assert!(st.logged_in);
+        assert_eq!(st.last_qr_code_status.as_deref(), Some("CONFIRMED"));
     }
 }
